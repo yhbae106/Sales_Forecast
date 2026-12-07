@@ -115,13 +115,97 @@ function metrics(kind,vendor='',group='',index=salesIndex()){
   return{name,months:mo,avg,now,prev,expected,prevDiff:prevStage==null?null:now-prevStage,avgDiff:expected==null?null:now-expected,rate:expected>0?now/expected:null};
  })}
 }
+let forecastCache;
+function forecastView(index,vendor=''){
+ const model=window.__SF_FORECAST_V81,engine=window.SFProductForecast;
+ if(!engine||model?.month!==cur()||!model?.boundary||!Number.isFinite(model.forecast))return null;
+ if(forecastCache?.index!==index||forecastCache.model!==model){
+  forecastCache={index,model,data:engine.build(index,model),scopes:new Map()};
+ }
+ const {data,scopes}=forecastCache;
+ if(!data)return null;
+ if(!scopes.has(vendor)){
+  const groups=engine.summarize(scope(data.rows,vendor),KEY);
+  const unallocated=vendor?0:data.unallocated;
+  const total=[...groups.values()].reduce((sum,g)=>sum+g.forecast,unallocated);
+  scopes.set(vendor,{groups,total,unallocated,finalized:model.boundary.finalized});
+ }
+ return scopes.get(vendor);
+}
+const forecastLabel='예상 마감(억)';
+function forecastCell(value){
+ if(value==null)return '<td class="sf-forecast-cell">—</td>';
+ return `<td class="sf-forecast-cell" data-sf-forecast-won="${value}" title="${value.toLocaleString('ko-KR')}원">${window.SFProductForecast.eok(value)}</td>`;
+}
+function forecastItems(view,group,visibleGroups){
+ if(!view)return [];
+ const groups=group?[view.groups.get(group)].filter(Boolean):[...view.groups.values()];
+ const rows=[];
+ for(const g of groups){
+  if(visibleGroups&&!visibleGroups.has(g.name))continue;
+  for(const item of g.items.values())rows.push({group:g.name,...item});
+ }
+ rows.sort((a,b)=>b.forecast-a.forecast||a.name.localeCompare(b.name,'ko')||a.group.localeCompare(b.group,'ko'));
+ if(!group&&view.unallocated&&!visibleGroups)rows.push({group:'미배분',name:'배분 근거 없는 잔액',now:0,forecast:view.unallocated});
+ return rows;
+}
+const itemPanels=new WeakMap();
+function groupItemScope(){
+ const search=$('#sfGroupSearch')?.value.trim()||'';
+ const visible=search?new Set($$('#groupTable tbody tr[data-v61-group]').filter(r=>!r.hidden).map(r=>r.dataset.v61Group)):null;
+ const group=visible&&!visible.has(selectedProductGroup)?'':selectedProductGroup;
+ return{group,search,visible};
+}
+function renderForecastItems(id,view,group,vendor,search='',visible=null){
+ const box=$('#'+id);if(!box)return;
+ const previous=itemPanels.get(box),month=cur();
+ if(previous&&previous.view===view&&previous.month===month&&previous.group===group&&previous.vendor===vendor&&previous.search===search)return;
+ itemPanels.set(box,{view,group,vendor,month,search});
+ const summary=box.querySelector('summary'),body=box.querySelector('.sf-forecast-items');
+ let total=view?.total??null;
+ if(view&&group)total=view.groups.get(group)?.forecast||0;
+ else if(view&&visible)total=[...visible].reduce((sum,g)=>sum+(view.groups.get(g)?.forecast||0),0);
+ summary.querySelector('span').textContent=`품목별 예상 마감 · ${group||(search?'검색된 제품군':'전체 제품군')} · ${vendor||'전체 업체'}`;
+ summary.querySelector('strong').textContent=total==null?'—':window.SFProductForecast.eok(total)+'억';
+ if(!previous||previous.group!==group)box.open=!!group;
+ let drawn=false;
+ function draw(){
+  if(!box.open||drawn)return;
+  drawn=true;
+  const rows=forecastItems(view,group,visible);
+  if(!rows.length){body.innerHTML=view?'<p>선택 범위에 예측할 품목이 없습니다.</p>':'<p>기준월의 예상 마감 자료가 없습니다.</p>';return}
+  const method=view.finalized?'마감된 월은 품목별 실제 누계를 표시합니다.':'예상 잔여 매출은 최근 확정월의 동일 수금 시점 이후 매출 비중으로 배분합니다. 비교 이력이 없는 품목·업체 조합은 현재 누계를 활용합니다.';
+  body.innerHTML='<p>'+method+' 합계는 원 단위로 계산합니다.</p><table><thead><tr><th scope="col">품목명 (SKU)</th><th scope="col">현재 누계(억)</th><th scope="col">예상 마감(억)</th></tr></thead><tbody>'+
+   rows.map(r=>`<tr><td>${X(r.name)}${group?'':' <small>('+X(r.group)+')</small>'}</td><td>${window.SFProductForecast.eok(r.now)}</td>${forecastCell(r.forecast)}</tr>`).join('')+'</tbody></table>';
+ }
+ body.textContent='';box.ontoggle=draw;draw();
+}
+function refreshGroupForecastItems(view=forecastView(salesIndex(),upperVendor)){
+ const {group,search,visible}=groupItemScope();
+ renderForecastItems('sfGroupForecastItems',view,group,upperVendor,search,visible);
+}
+window.sfRefreshGroupForecastItems=refreshGroupForecastItems;
+window.sfProductForecastExport=id=>{
+ const isGroup=id==='groupTable';
+ if(!isGroup&&id!=='groupTargetTable')return null;
+ const view=forecastView(salesIndex(),isGroup?upperVendor:'');
+ if(!view)return null;
+ const {group,visible}=isGroup?groupItemScope():{group:normalizeProductGroup($('#groupTarget')?.value),visible:null};
+ return [['제품군','품목명 (SKU)','현재 누계(억)',forecastLabel],
+  ...forecastItems(view,group,visible).map(r=>[r.group,r.name,r.now/1e8,r.forecast/1e8])];
+};
+
 function renderGroup(index=salesIndex()){
  const t=$('#groupTable');if(!t||!cur())return;
  const r=metrics('g',upperVendor,'',index),mm=String(Number(cur().slice(5,7)))+'월 누계';
+ const view=forecastView(index,upperVendor);
+ for(const row of r.rows)row.forecast=view?(view.groups.get(row.name)?.forecast||0):null;
  sortRows(r.rows,gSort,gDir);
- t.innerHTML=`<thead><tr>${th('name','제품군',gSort,gDir)}${r.show.map(m=>th('m:'+m,m.slice(2).replace('-','.'),gSort,gDir)).join('')}${th('avg','확정월 평균',gSort,gDir)}${currentTh('now',mm,gSort,gDir)}${th('expected','기준일 기대 누계',gSort,gDir)}${th('prevDiff','전월 동일시점 대비 증감',gSort,gDir)}${th('avgDiff','확정월 동일시점 대비 증감',gSort,gDir)}${th('rate','기준일 대비 매출률',gSort,gDir)}</tr></thead><tbody>${r.rows.map(x=>`<tr data-v61-group="${X(x.name)}" class="${x.name===selectedProductGroup?'sf-selected-product':''}"><td><button type="button" class="sf-product-drill" aria-pressed="${x.name===selectedProductGroup}" title="${X(x.name)} MBO·SKU 상세 보기">${X(x.name)}</button></td>${r.show.map(m=>`<td>${W(x.months[m])}</td>`).join('')}<td>${W(x.avg)}</td><td class="v61-current">${W(x.now)}</td><td class="v61-benchmark">${nFmt(x.expected)}</td><td class="${dTone(x.prevDiff)}">${dFmt(x.prevDiff)}</td><td class="${dTone(x.avgDiff)}">${dFmt(x.avgDiff)}</td>${window.SFSalesPace.cell(x.rate,'group')}</tr>`).join('')}</tbody>`;
+ t.innerHTML=`<thead><tr>${th('name','제품군',gSort,gDir)}${r.show.map(m=>th('m:'+m,m.slice(2).replace('-','.'),gSort,gDir)).join('')}${th('avg','확정월 평균',gSort,gDir)}${currentTh('now',mm,gSort,gDir)}${th('expected','기준일 기대 누계',gSort,gDir)}${th('prevDiff','전월 동일시점 대비 증감',gSort,gDir)}${th('avgDiff','확정월 동일시점 대비 증감',gSort,gDir)}${th('rate','기준일 대비 매출률',gSort,gDir)}${th('forecast',forecastLabel,gSort,gDir)}</tr></thead><tbody>${r.rows.map(x=>`<tr data-v61-group="${X(x.name)}" class="${x.name===selectedProductGroup?'sf-selected-product':''}"><td><button type="button" class="sf-product-drill" aria-pressed="${x.name===selectedProductGroup}" aria-controls="sfGroupForecastItems" title="${X(x.name)} 품목별 예상 마감 · MBO 상세 보기">${X(x.name)}</button></td>${r.show.map(m=>`<td>${W(x.months[m])}</td>`).join('')}<td>${W(x.avg)}</td><td class="v61-current">${W(x.now)}</td><td class="v61-benchmark">${nFmt(x.expected)}</td><td class="${dTone(x.prevDiff)}">${dFmt(x.prevDiff)}</td><td class="${dTone(x.avgDiff)}">${dFmt(x.avgDiff)}</td>${window.SFSalesPace.cell(x.rate,'group')}${forecastCell(x.forecast)}</tr>`).join('')}</tbody>`;
+ if(view?.unallocated)t.insertAdjacentHTML('beforeend',`<tfoot><tr><td colspan="${7+r.show.length}">배분 근거 없는 잔액</td>${forecastCell(view.unallocated)}</tr></tfoot>`);
  fitHistory(t,r.show.length);
- window.dispatchEvent(new CustomEvent('sf-product-table-rendered',{detail:{group:selectedProductGroup,vendor:upperVendor,month:cur()}}))
+ window.dispatchEvent(new CustomEvent('sf-product-table-rendered',{detail:{group:selectedProductGroup,vendor:upperVendor,month:cur()}}));
+ refreshGroupForecastItems(view)
 }
 function syncSkuVendor(v){const s=$('#v51Vendor');if(!s)return;const wanted=[...s.options].some(o=>o.value===v)?v:'';if(s.value!==wanted){s.value=wanted;s.dispatchEvent(new Event('change',{bubbles:true}))}}
 
@@ -300,17 +384,21 @@ function saveMbo(){
 function renderMboSummary(z=state()){const t=$('#groupTargetTable'),panel=t?.closest('section.panel');if(!panel)return;let box=panel.querySelector('.v61-mbo-summary');if(!box){box=document.createElement('div');box.className='v61-mbo-summary';const controls=panel.querySelector('.controls');controls?.insertAdjacentElement('afterend',box)}const o=(z.gmbo||z.groupMbo||{})[cur()]||{},es=Object.entries(o).filter(([g,v])=>g&&v!=null&&String(v).trim()!==''&&Number.isFinite(Number(v))).sort((a,b)=>a[0].localeCompare(b[0],'ko'));box.innerHTML=`<span class="label">입력된 제품군 MBO</span>${es.length?es.map(([g,v])=>`<span class="v61-chip">${X(g)} <b>${Number(v).toLocaleString('ko-KR',{maximumFractionDigits:2})}억</b></span>`).join(''):'<span class="label">없음</span>'}`}
 function renderMbo(index,z=state()){
  const t=$('#groupTargetTable'),input=$('#groupMbo');if(!t||!input||!cur())return;
- const {g,v}=mboValue(z);
- if(!g||g===ALL_PRODUCTS||v==null){
-  if(g&&v==null&&window.__sfRenderGroupWithoutMbo?.())return;
+ const {g,v:storedOrEntered}=mboValue(z);
+ const activeField=productSelectionReady&&g===selectedProductGroup;
+ const v=activeField&&!String(input.value??'').trim()?null:storedOrEntered;
+ index=index||salesIndex(z);
+ const view=forecastView(index),projected=view?.groups.get(g);
+ renderForecastItems('sfMboForecastItems',view,normalizeProductGroup(g),'');
+ if(!g||g===ALL_PRODUCTS){
   for(const id of ['groupCurrent','groupRate','groupNeed']){const el=$('#'+id);if(el){el.textContent='—';el.classList.remove('good','warn','bad','info','sf-tone-positive','sf-tone-caution','sf-tone-warning','sf-tone-negative','sf-tone-info');el.classList.add('sf-tone-neutral')}}
-  const description=t.closest('section.panel')?.querySelector('.head p');if(description)description.textContent='제품군을 선택하면 현재 실적과 업체별 목표·추가 필요액을 확인할 수 있습니다.';
-  t.innerHTML='<tbody><tr><td>제품군을 선택하고 MBO를 입력하세요.</td></tr></tbody>';return
+  delete t.dataset.noMboFinal;
+  const description=t.closest('section.panel')?.querySelector('.head p');if(description)description.textContent='제품군을 선택하면 업체별 현재 누계와 예상 마감을 확인할 수 있습니다.';
+  t.innerHTML='<tbody><tr><td>제품군을 선택하면 업체별 실적과 예상 마감을 확인할 수 있습니다.</td></tr></tbody>';return
  }
  for(const id of ['groupCurrent','groupRate','groupNeed'])$('#'+id)?.classList.remove('sf-tone-neutral');
- delete t.dataset.noMboFinal;
- index=index||salesIndex(z);
- const selected=cur(),target=v*1e8,{hist,show,last}=history(index,selected),maps={},pace=paceFor(hist),stageMaps={};
+ if(v==null)t.dataset.noMboFinal='90';else delete t.dataset.noMboFinal;
+ const selected=cur(),target=v==null?null:v*1e8,{hist,show,last}=history(index,selected),maps={},pace=paceFor(hist),stageMaps={};
  const byMonth=index.byGroup.get(g)?.byMonth;
  for(const m of [...show,selected]){
   const {totals,aligned}=sumRows(byMonth?.get(m)||EMPTY_ROWS,'v',m<selected?pace?.cuts[m]:undefined);
@@ -320,20 +408,24 @@ function renderMbo(index,z=state()){
  KEY.forEach(k=>avg[k]=hist.length?hist.reduce((s,m)=>s+N(maps[m][k]),0)/hist.length:0);
  const outsideMapValue=mp=>Object.keys(mp||{}).filter(k=>!KEY.includes(k)).reduce((s,k)=>s+N(mp[k]),0);
  const outsideMo=Object.fromEntries(show.map(m=>[m,outsideMapValue(maps[m])]));
- const outsideAvg=hist.length?hist.reduce((s,m)=>s+outsideMo[m],0)/hist.length:0,outsideNow=outsideMapValue(now),outsidePrev=outsideMo[last]||0,curTotal=KEY.reduce((s,k)=>s+N(now[k]),0)+outsideNow,totalNeed=Math.max(0,target-curTotal),closed=closedSet(),open=KEY.filter(k=>!closed.has(k)),openAvg=open.reduce((s,k)=>s+N(avg[k]),0);
+ const outsideAvg=hist.length?hist.reduce((s,m)=>s+outsideMo[m],0)/hist.length:0,outsideNow=outsideMapValue(now),outsidePrev=outsideMo[last]||0,curTotal=KEY.reduce((s,k)=>s+N(now[k]),0)+outsideNow,totalNeed=target==null?0:Math.max(0,target-curTotal),closed=closedSet(),open=KEY.filter(k=>!closed.has(k)),openAvg=open.reduce((s,k)=>s+N(avg[k]),0);
  let remain=totalNeed;const alloc={};
  open.forEach((k,i)=>{const weight=openAvg?N(avg[k])/openAvg:1/Math.max(1,open.length);const add=i===open.length-1?remain:Math.round(totalNeed*weight);alloc[k]=add;if(i!==open.length-1)remain-=add});
- let rows=KEY.map(k=>{const mo=Object.fromEntries(show.map(m=>[m,N(maps[m]?.[k])])),current=N(now[k]),prev=N(maps[last]?.[k]),isClosed=closed.has(k),add=isClosed?0:N(alloc[k]),expected=pace?hist.reduce((s,m)=>s+N(stageMaps[m]?.[k]),0)/hist.length:null,prevStage=pace?N(stageMaps[last]?.[k]):null;return{name:k,months:mo,avg:N(avg[k]),now:current,prev,expected,prevDiff:prevStage==null?null:current-prevStage,avgDiff:expected==null?null:current-expected,rate:expected>0?current/expected:null,target:current+add,need:add,closed:isClosed}});
+ let rows=KEY.map(k=>{const mo=Object.fromEntries(show.map(m=>[m,N(maps[m]?.[k])])),current=N(now[k]),prev=N(maps[last]?.[k]),isClosed=closed.has(k),add=isClosed?0:N(alloc[k]),expected=pace?hist.reduce((s,m)=>s+N(stageMaps[m]?.[k]),0)/hist.length:null,prevStage=pace?N(stageMaps[last]?.[k]):null;return{name:k,months:mo,avg:N(avg[k]),now:current,prev,expected,prevDiff:prevStage==null?null:current-prevStage,avgDiff:expected==null?null:current-expected,rate:expected>0?current/expected:null,forecast:view?(projected?.vendors.get(k)||0):null,target:current+add,need:add,closed:isClosed}});
  sortRows(rows,mSort,mDir);
- const current=$('#groupCurrent'),rate=$('#groupRate'),need=$('#groupNeed');if(current)current.textContent=W(curTotal)+'억';if(rate)rate.textContent=target?`${(curTotal/target*100).toFixed(1)}%`:'-';if(need)need.textContent=W(totalNeed)+'억';
+ const current=$('#groupCurrent'),rate=$('#groupRate'),need=$('#groupNeed');if(current)current.textContent=W(curTotal)+'억';if(rate)rate.textContent=target==null?'목표 미입력':target?`${(curTotal/target*100).toFixed(1)}%`:'-';if(need)need.textContent=target==null?'—':W(totalNeed)+'억';
+ if(target==null){for(const el of [rate,need]){if(!el)continue;el.classList.remove('good','warn','bad','info','sf-tone-positive','sf-tone-caution','sf-tone-warning','sf-tone-negative','sf-tone-info');el.classList.add('sf-tone-neutral')}}
+ const missingTarget='<td class="sf-tone-neutral" title="제품군 목표 입력 후 계산">—</td>';
  const outsideExpected=pace?hist.reduce((s,m)=>s+outsideMapValue(stageMaps[m]),0)/hist.length:null,outsidePrevStage=pace?outsideMapValue(stageMaps[last]):null;
  const stageTotal=m=>Object.values(stageMaps[m]||{}).reduce((s,v)=>s+N(v),0);
  const totalExpected=pace?hist.reduce((s,m)=>s+stageTotal(m),0)/hist.length:null,prevStageTotal=pace?stageTotal(last):null;
  const mm=String(Number(cur().slice(5,7)))+'월 누계',histAvg=KEY.reduce((s,k)=>s+N(avg[k]),0)+outsideAvg,prevTotalDiff=prevStageTotal==null?null:curTotal-prevStageTotal,avgTotalDiff=totalExpected==null?null:curTotal-totalExpected,totalRate=totalExpected>0?curTotal/totalExpected:null;
- t.innerHTML=`<thead><tr>${th('name','업체',mSort,mDir)}${show.map(m=>th('m:'+m,m.slice(2).replace('-','.'),mSort,mDir)).join('')}${th('avg','확정월 평균',mSort,mDir)}${currentTh('now',mm,mSort,mDir)}${th('expected','기준일 기대 누계',mSort,mDir)}${th('prevDiff','전월 동일시점 대비 증감',mSort,mDir)}${th('avgDiff','확정월 동일시점 대비 증감',mSort,mDir)}${th('rate','기준일 대비 매출률',mSort,mDir)}${th('target','업체 목표',mSort,mDir)}${th('need','추가 필요',mSort,mDir)}</tr></thead><tbody>${rows.map(r=>`<tr class="${r.closed?'v73-closed':''}"><td>${X(r.name)}${r.closed?'<span class="v73-badge">마감 완료</span>':''}</td>${show.map(m=>`<td>${W(r.months[m])}</td>`).join('')}<td>${W(r.avg)}</td><td class="v61-current">${W(r.now)}</td><td class="v61-benchmark">${nFmt(r.expected)}</td><td class="${dTone(r.prevDiff)}">${dFmt(r.prevDiff)}</td><td class="${dTone(r.avgDiff)}">${dFmt(r.avgDiff)}</td>${window.SFSalesPace.cell(r.rate,'group')}<td class="v61-target">${W(r.target)}</td><td class="${r.closed?'v61-pos':'v61-need'}">${W(r.need)}</td></tr>`).join('')}<tr class="subtotal"><td>권역 외 업체</td>${show.map(m=>`<td>${W(outsideMo[m])}</td>`).join('')}<td>${W(outsideAvg)}</td><td class="v61-current">${W(outsideNow)}</td><td class="v61-benchmark">${nFmt(outsideExpected)}</td><td class="${dTone(outsidePrevStage==null?null:outsideNow-outsidePrevStage)}">${dFmt(outsidePrevStage==null?null:outsideNow-outsidePrevStage)}</td><td class="${dTone(outsideExpected==null?null:outsideNow-outsideExpected)}">${dFmt(outsideExpected==null?null:outsideNow-outsideExpected)}</td>${window.SFSalesPace.cell(outsideExpected>0?outsideNow/outsideExpected:null,'group')}<td>${W(outsideNow)}</td><td class="v61-pos">0.0</td></tr><tr class="subtotal"><td>합계</td>${show.map(m=>`<td>${W(KEY.reduce((s,k)=>s+N(maps[m]?.[k]),0)+N(outsideMo[m]))}</td>`).join('')}<td>${W(histAvg)}</td><td class="v61-current">${W(curTotal)}</td><td class="v61-benchmark">${nFmt(totalExpected)}</td><td class="${dTone(prevTotalDiff)}">${dFmt(prevTotalDiff)}</td><td class="${dTone(avgTotalDiff)}">${dFmt(avgTotalDiff)}</td>${window.SFSalesPace.cell(totalRate,'group')}<td class="v61-target">${W(target)}</td><td class="v61-need">${W(totalNeed)}</td></tr></tbody>`;
- const p=t.closest('section.panel')?.querySelector('.head p');if(p)p.textContent=`${g} · 확정월 평균은 월 전체 매출이며, 증감·매출률은 동일 수금 진행위치 기준입니다. 마감 완료 업체는 추가 필요 0, 남은 부족액은 미마감 업체의 확정월 평균 비중으로 배분합니다.`;
+ t.innerHTML=`<thead><tr>${th('name','업체',mSort,mDir)}${show.map(m=>th('m:'+m,m.slice(2).replace('-','.'),mSort,mDir)).join('')}${th('avg','확정월 평균',mSort,mDir)}${currentTh('now',mm,mSort,mDir)}${th('expected','기준일 기대 누계',mSort,mDir)}${th('prevDiff','전월 동일시점 대비 증감',mSort,mDir)}${th('avgDiff','확정월 동일시점 대비 증감',mSort,mDir)}${th('rate','기준일 대비 매출률',mSort,mDir)}${th('target','업체 목표',mSort,mDir)}${th('need','추가 필요',mSort,mDir)}${th('forecast',forecastLabel,mSort,mDir)}</tr></thead><tbody>${rows.map(r=>`<tr class="${r.closed?'v73-closed':''}"><td>${X(r.name)}${r.closed?'<span class="v73-badge">마감 완료</span>':''}</td>${show.map(m=>`<td>${W(r.months[m])}</td>`).join('')}<td>${W(r.avg)}</td><td class="v61-current">${W(r.now)}</td><td class="v61-benchmark">${nFmt(r.expected)}</td><td class="${dTone(r.prevDiff)}">${dFmt(r.prevDiff)}</td><td class="${dTone(r.avgDiff)}">${dFmt(r.avgDiff)}</td>${window.SFSalesPace.cell(r.rate,'group')}${target==null?missingTarget.repeat(2):`<td class="v61-target">${W(r.target)}</td><td class="${r.closed?'v61-pos':'v61-need'}">${W(r.need)}</td>`}${forecastCell(r.forecast)}</tr>`).join('')}<tr class="subtotal"><td>권역 외 업체</td>${show.map(m=>`<td>${W(outsideMo[m])}</td>`).join('')}<td>${W(outsideAvg)}</td><td class="v61-current">${W(outsideNow)}</td><td class="v61-benchmark">${nFmt(outsideExpected)}</td><td class="${dTone(outsidePrevStage==null?null:outsideNow-outsidePrevStage)}">${dFmt(outsidePrevStage==null?null:outsideNow-outsidePrevStage)}</td><td class="${dTone(outsideExpected==null?null:outsideNow-outsideExpected)}">${dFmt(outsideExpected==null?null:outsideNow-outsideExpected)}</td>${window.SFSalesPace.cell(outsideExpected>0?outsideNow/outsideExpected:null,'group')}${target==null?missingTarget.repeat(2):`<td>${W(outsideNow)}</td><td class="v61-pos">0.0</td>`}${forecastCell(view?(projected?.vendors.get('권역 외 업체')||0):null)}</tr><tr class="subtotal"><td>합계</td>${show.map(m=>`<td>${W(KEY.reduce((s,k)=>s+N(maps[m]?.[k]),0)+N(outsideMo[m]))}</td>`).join('')}<td>${W(histAvg)}</td><td class="v61-current">${W(curTotal)}</td><td class="v61-benchmark">${nFmt(totalExpected)}</td><td class="${dTone(prevTotalDiff)}">${dFmt(prevTotalDiff)}</td><td class="${dTone(avgTotalDiff)}">${dFmt(avgTotalDiff)}</td>${window.SFSalesPace.cell(totalRate,'group')}${target==null?missingTarget.repeat(2):`<td class="v61-target">${W(target)}</td><td class="v61-need">${W(totalNeed)}</td>`}${forecastCell(view?(projected?.forecast||0):null)}</tr></tbody>`;
+ const p=t.closest('section.panel')?.querySelector('.head p');if(p)p.textContent=target==null?`${g} · 목표 미입력 · 업체별 실적과 예상 마감을 표시합니다.`:`${g} · 확정월 평균은 월 전체 매출이며, 증감·매출률은 동일 수금 진행위치 기준입니다. 마감 완료 업체는 추가 필요 0, 남은 부족액은 미마감 업체의 확정월 평균 비중으로 배분합니다.`;
  fitHistory(t,show.length)
 }
+window.sfRenderGroupSimulation=renderMbo;
+window.addEventListener('sf-forecast-updated',()=>{const index=salesIndex();renderGroup(index);renderMbo(index)});
 function context(){const sec=$('#groupTable')?.closest('section.panel');if(!sec)return;sec.querySelectorAll('.v52-group-banner,.v54-context,.v58-context,.v61-context').forEach((x,i)=>{if(i||!x.classList.contains('v61-context'))x.remove()});let b=sec.querySelector('.v61-context');if(!b){b=document.createElement('div');b.className='v61-context';sec.querySelector('.head')?.insertAdjacentElement('afterend',b)}const name=upperVendor||sec.querySelector('.scope-badge strong')?.textContent?.trim()||'전체 업체';b.innerHTML=`<span>선택 업체</span><strong>${X(name)}</strong><span class="arr">→</span><span>제품군 월별 현황</span>`}
 function run(){if(busy)return;busy=true;try{if(!productSelectionReady)restoreProductSelection('init');const z=state(),index=salesIndex(z);style();renderGroup(index);renderSku(index);renderMboSummary(z);renderMbo(index,z);context()}finally{busy=false}}
 document.addEventListener('click',e=>{const clear=e.target.closest('[data-sf-clear-product]');if(clear){e.preventDefault();syncProductSelection('','clear');setTimeout(run,20);return}const b=e.target.closest('#v51CompareTable [data-sku-v115-fold]');if(b){e.preventDefault();e.stopPropagation();const t=$('#v51CompareTable'),id=b.dataset.skuV115Fold,collapsed=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',String(!collapsed));b.textContent=collapsed?'▸':'▾';const folds=new Map([...t.querySelectorAll('[data-sku-v115-fold]')].map(x=>[x.dataset.skuV115Fold,x.getAttribute('aria-expanded')==='true']));t.querySelectorAll('tr[data-sku-v121-ancestors]').forEach(x=>{x.hidden=x.dataset.skuV121Ancestors.split(' ').some(parent=>!folds.get(parent))});return}const gh=e.target.closest('#groupTable th[data-v61]');if(gh){e.preventDefault();e.stopPropagation();const k=gh.dataset.v61;if(gSort===k)gDir=gDir==='asc'?'desc':'asc';else{gSort=k;gDir=k==='name'?'asc':'desc'}renderGroup();return}const sh=e.target.closest('#v51CompareTable th[data-v61]');if(sh){const k=sh.dataset.v61;if(cSort===k)cDir=cDir==='asc'?'desc':'asc';else{cSort=k;cDir=k==='name'?'asc':'desc'}renderSku();return}const mh=e.target.closest('#groupTargetTable th[data-v61]');if(mh){const k=mh.dataset.v61;if(mSort===k)mDir=mDir==='asc'?'desc':'asc';else{mSort=k;mDir=k==='name'?'asc':'desc'}renderMbo();return}const vr=e.target.closest('#vendorTable tr');if(vr){const reset=vr.matches('[data-v39-reset],.v39-overview,.overview-row')||e.target.closest('.overview-cta');upperVendor=reset?'':(vr.dataset.v39||vr.dataset.v||vr.cells?.[1]?.innerText?.trim()||'');setTimeout(()=>{renderGroup();context()},20)}const gr=e.target.closest('#groupTable [data-v61-group]');if(gr){window.__sfPopulateSkuGroups?.();syncProductSelection(gr.dataset.v61Group||'','row');setTimeout(run,20)}},true);

@@ -91,3 +91,16 @@ html.sf-booting #cards .value{color:#7892a7}.sf-legacy-help{display:none}
 }
 @media(max-width:355px){#sfSettings .sf-settings-fields{grid-template-columns:1fr}#cards .card[data-kpi-key]{padding:10px!important}#cards .card .value{font-size:21px!important}}
 @media print{#sfKpiDetails,#sfLoaderV74,.sf-month~details>summary{display:none!important}#cards .card[data-kpi-key],#cards~#kpiFlowSummary{display:block!important}#sfControls,#cards{break-inside:avoid}}
+
+.sf-item-forecast{margin:10px 0 12px;border:1px solid #34516a;border-radius:9px;background:#102235;color:#dceaf5}
+.sf-item-forecast>summary{cursor:pointer;padding:9px 12px;font-size:12px;font-weight:700;color:#d5e7f5}
+.sf-item-forecast>summary strong{margin-left:8px;color:#8dd7ff;white-space:nowrap}
+.sf-forecast-items{max-height:245px;overflow:auto;overscroll-behavior:contain}
+.sf-forecast-items table{width:100%;min-width:0!important;table-layout:auto;border-collapse:separate;border-spacing:0;font-size:12px}
+.sf-forecast-items th,.sf-forecast-items td{padding:5px 9px;text-align:right}
+.sf-forecast-items thead th{position:sticky;top:0;z-index:1;background:#1a3249}
+.sf-forecast-items :is(th,td):first-child{text-align:left;white-space:normal;overflow-wrap:anywhere}
+.sf-forecast-items td:last-child{color:#9bdcff;font-weight:750}
+.sf-forecast-items p{margin:0;padding:8px 12px;font-size:11px;color:#b8cadc}
+:is(#groupTable,#groupTargetTable) .sf-forecast-cell,:is(#groupTable,#groupTargetTable) th[data-v61="forecast"]{position:sticky;right:0;background:#173345!important;color:#a5e1ff!important;font-weight:800;box-shadow:inset 1px 0 #34546b;z-index:3;white-space:nowrap}
+:is(#groupTable,#groupTargetTable) th[data-v61="forecast"]{z-index:6}

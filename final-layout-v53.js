@@ -30,14 +30,15 @@ function applyGroupSearch(){
   const query=input.value.trim().normalize('NFKC').toLocaleLowerCase('ko-KR'),rows=[...document.querySelectorAll('#groupTable tbody tr[data-v61-group]')];let visible=0;
   for(const row of rows){const name=(row.dataset.v61Group||'').normalize('NFKC').toLocaleLowerCase('ko-KR'),match=!query||name.includes(query);row.hidden=!match;row.dataset.sfSearchHidden=String(!match);if(match)visible++}
   if(count)count.textContent=query?`${visible} / ${rows.length}개 제품군 · 검색 결과만 Excel로 저장`:`${rows.length}개 제품군`;
+  const footer=$('#groupTable')?.tFoot?.rows[0];if(footer){footer.hidden=!!query;footer.dataset.sfSearchHidden=String(!!query)}
   if(clear)clear.hidden=!input.value;if(note){note.hidden=!query||visible>0;note.textContent='검색 결과가 없습니다. 제품군명을 확인하거나 검색을 지우세요.'}
 }
 function groupSearch(){
   const sec=panel('#groupTable'),table=sec?.querySelector('.table');if(!sec||!table)return;
   if(!$('#sfGroupSearch')){const bar=document.createElement('div');bar.className='sf-group-filter';bar.innerHTML='<label for="sfGroupSearch">제품군 찾기 <input id="sfGroupSearch" type="search" placeholder="예: 릭시아나" autocomplete="off" aria-controls="groupTable" aria-describedby="sfGroupSearchCount"></label><button id="sfGroupSearchClear" type="button" hidden>검색 지우기</button><span id="sfGroupSearchCount" class="sf-group-count" role="status" aria-live="polite"></span>';table.insertAdjacentElement('beforebegin',bar);const note=document.createElement('p');note.id='sfGroupSearchEmpty';note.className='sf-group-filter-note';note.hidden=true;bar.insertAdjacentElement('afterend',note)}applyGroupSearch();
 }
-document.addEventListener('click',e=>{const jump=e.target.closest('[data-sf-jump]');if(jump){const target=destinations.find(([key])=>key===jump.dataset.sfJump)?.[2]();if(target){target.scrollIntoView({behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});target.focus({preventScroll:true})}return}if(e.target.closest('#sfGroupSearchClear')){const input=$('#sfGroupSearch');if(input){input.value='';applyGroupSearch();input.focus()}}});
-document.addEventListener('input',e=>{if(e.target?.id==='sfGroupSearch')applyGroupSearch()});
+document.addEventListener('click',e=>{const jump=e.target.closest('[data-sf-jump]');if(jump){const target=destinations.find(([key])=>key===jump.dataset.sfJump)?.[2]();if(target){target.scrollIntoView({behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});target.focus({preventScroll:true})}return}if(e.target.closest('#sfGroupSearchClear')){const input=$('#sfGroupSearch');if(input){input.value='';applyGroupSearch();window.sfRefreshGroupForecastItems?.();input.focus()}}});
+document.addEventListener('input',e=>{if(e.target?.id==='sfGroupSearch'){applyGroupSearch();window.sfRefreshGroupForecastItems?.()}});
 window.addEventListener('sf-product-table-rendered',groupSearch);
 window.addEventListener('sf-radar-rendered',navigation);
 window.addEventListener('sf-layout-updated',()=>{navigation();groupSearch()});
