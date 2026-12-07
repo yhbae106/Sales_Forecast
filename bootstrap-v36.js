@@ -17,10 +17,15 @@ function matchesExpected(shared,expected){if(!expected)return true;const last=la
 function validateShared(shared){return reliability.validateShared(shared)}
 async function readRawShared(){return reliability.requestJson(RAW_API+'?t='+Date.now(),{cache:'no-store',signal:controller.signal})}
 async function readContentsShared(){return reliability.requestJson(CONTENTS_API+'?ref=main&t='+Date.now(),{headers:{Accept:'application/vnd.github.raw+json','X-GitHub-Api-Version':'2022-11-28'},cache:'no-store',signal:controller.signal})}
+function readPublishedShared(){
+  return reliability.requestJson('./shared-data/sales-history.json',{cache:'no-cache',signal:controller.signal});
+}
 async function readSharedApi(){
   const expected=expectedShared();let lastError;
-  // Both a network error and an older raw CDN response can use the authoritative API.
-  for(const read of [readRawShared,readContentsShared]){
+  // A new save can reach main before Pages. Ordinary readers on a restricted
+  // network can load the compressed same-origin file without a second external timeout.
+  const readers=expected?[readRawShared,readContentsShared,readPublishedShared]:[readRawShared,readPublishedShared,readContentsShared];
+  for(const read of readers){
     try{const shared=validateShared(await read());if(matchesExpected(shared,expected)){if(expected)try{sessionStorage.removeItem(EXPECT_KEY)}catch(e){}return shared}lastError=new Error('방금 저장한 공용 자료의 반영을 아직 확인하지 못했습니다. 새로고침하여 다시 확인해 주세요.')}
     catch(error){if(error.name==='AbortError')throw error;lastError=error}
   }

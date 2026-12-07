@@ -176,7 +176,21 @@ await test('real bootstrap falls back after raw failure and retains authoritativ
   await runtime.window.__bootstrapDone;
   assert.equal(requests,2);assert.equal(runtime.view().kind,'live');assert.equal(runtime.window.__SF_DISPLAY_DATE,'2026-10-21');assert.equal(runtime.nodes['#asof'].textContent,'2026-10-21 업로드 기준');assert.deepEqual(JSON.parse(runtime.local.getItem('sales_forecast_v16')).mbo,{});
 });
-await test('real bootstrap preserves a visible stale-cache state when both sources fail',async()=>{
+await test('Pages supplies December when GitHub data hosts are blocked and August is cached',async()=>{
+  const latest={updatedAt:'2026-12-07T00:00:00Z',uploads:[row('2026-12-07',150)],
+    sourceFiles:[{month:'2026-12',lastDate:'2026-12-07',fileName:'261207.xlsx',dateCount:1,total:150}]};
+  const runtime=bootstrapRuntime(async(url,options)=>{
+    if(url!=='./shared-data/sales-history.json')throw new Error('GitHub unreachable');
+    assert.equal(options.cache,'no-cache');
+    return latest;
+  },{local:{up:[row('2026-08-21',80)]}});
+  await runtime.window.__bootstrapDone;
+  assert.equal(runtime.view().kind,'live');
+  assert.equal(runtime.window.__SF_DISPLAY_DATE,'2026-12-07');
+  assert.deepEqual(JSON.parse(runtime.local.getItem('sales_forecast_v16')).up,latest.uploads);
+  assert.equal(runtime.nodes['#asof'].textContent,'2026-12-07 업로드 기준');
+});
+await test('real bootstrap preserves a visible stale-cache state when all shared sources fail',async()=>{
   const runtime=bootstrapRuntime(async()=>{throw new Error('offline')},{local:{up:fixture().uploads}});await runtime.window.__bootstrapDone;
   assert.equal(runtime.view().kind,'cached');assert.equal(runtime.window.__sfSharedMeta,undefined);assert.match(runtime.nodes['#status'].textContent,/최신 공용 자료 확인에 실패/);assert.equal(runtime.window.__SF_DISPLAY_DATE,'2026-10-20');
 });
