@@ -141,8 +141,9 @@ await test('service worker retires only owned caches and never intercepts data o
   listeners.activate({waitUntil:p=>{activation=p;}});await activation;
   assert.deepEqual(deleted,['scm-sales-forecast-pwa-v120','sales-forecast-static-old']);assert.ok(claimed);
 });
-function bootstrapRuntime(request,{local={},expected=null}={}){
+function bootstrapRuntime(request,{local={},expected=null,seen=null}={}){
   const values=storage({sales_forecast_v16:JSON.stringify(local)}),session=storage(expected?{sales_forecast_expected_shared_v98:JSON.stringify(expected)}:{}),nodes={},loaded=[];
+  if(seen)values.setItem('sales_forecast_verified_revision',seen);
   const element=tag=>{
     const children=[];
     return {tag,dataset:{},textContent:'',children,
@@ -170,7 +171,7 @@ function bootstrapRuntime(request,{local={},expected=null}={}){
     nodes['#month'].value=value;listeners['document:change']({target:{id:'month'}});await Promise.resolve();
   }};
 }
-await test('real bootstrap falls back after raw failure and retains authoritative empty settings',async()=>{
+await test('main supplies authoritative empty settings if the deployed file is unavailable',async()=>{
   let requests=0;const shared=fixture();shared.mbo={};
   const runtime=bootstrapRuntime(async()=>{if(++requests===1)throw new Error('raw unavailable');return shared;},{local:{mbo:{'2026-10':999}}});
   await runtime.window.__bootstrapDone;
@@ -189,6 +190,31 @@ await test('Pages supplies December when GitHub data hosts are blocked and Augus
   assert.equal(runtime.window.__SF_DISPLAY_DATE,'2026-12-07');
   assert.deepEqual(JSON.parse(runtime.local.getItem('sales_forecast_v16')).up,latest.uploads);
   assert.equal(runtime.nodes['#asof'].textContent,'2026-12-07 업로드 기준');
+});
+await test('a lagging deployment cannot replace a newer revision already seen by this browser',async()=>{
+  const old=fixture(),current={...old,updatedAt:'2026-10-22T01:00:00Z'};
+  const urls=[];
+  const runtime=bootstrapRuntime(async url=>{
+    urls.push(url);
+    return url.startsWith('./')?old:current;
+  },{seen:current.updatedAt});
+  await runtime.window.__bootstrapDone;
+  assert.equal(urls.length,2);
+  assert.equal(runtime.window.__sfSharedMeta.updatedAt,current.updatedAt);
+});
+await test('a full browser cache keeps verified rows and settings available to every view in this tab',()=>{
+  const key='sales_forecast_v16',native=storage({[key]:'old data'});
+  const create=vm.runInNewContext('('+fs.readFileSync(new URL('../dashboard-storage.js',import.meta.url),'utf8')+')');
+  const store=create(()=>native),write=native.setItem;
+  native.setItem=()=>{throw new Error('quota');};
+  const state={up:[row('2026-12-07',150)],mbo:{'2026-12':300}};
+  assert.equal(R.cacheSalesSnapshot(store,state,{},'2026-12-07T01:00:00Z'),false);
+  assert.deepEqual(JSON.parse(store.getItem(key)),state);
+  assert.equal(native.getItem(key),'old data');
+  assert.throws(()=>store.setItem('unrelated','test'),/quota/);
+  native.setItem=write;
+  store.setItem(key,'corrected data');
+  assert.equal(store.getItem(key),'corrected data');
 });
 await test('real bootstrap preserves a visible stale-cache state when all shared sources fail',async()=>{
   const runtime=bootstrapRuntime(async()=>{throw new Error('offline')},{local:{up:fixture().uploads}});await runtime.window.__bootstrapDone;

@@ -21,6 +21,22 @@
     return {first:dates[0]||'',last:dates.at(-1)||'',total:rows.reduce((s,r)=>s+Number(amountOf(r)),0),dateCount:dates.length,rowCount:rows.length};
   }
   function lastDataDate(shared){return monthSummary(shared||{}).last;}
+  const revisionKey='sales_forecast_verified_revision';
+  function cachedSalesRevision(storage){
+    try{return Date.parse(storage.getItem(revisionKey))||0;}catch{return 0;}
+  }
+  function cacheSalesSnapshot(storage,state,closed,updatedAt){
+    let persisted=true;
+    for(const [key,value] of [['sales_forecast_v16',state],['sales_forecast_vendor_closed_v66',closed]]){
+      const text=JSON.stringify(value);
+      try{storage.setItem(key,text);}
+      catch{storage.keepForTab?.(key,text);persisted=false;}
+    }
+    if(Number.isFinite(Date.parse(updatedAt))){
+      try{storage.setItem(revisionKey,updatedAt);}catch{storage.keepForTab?.(revisionKey,updatedAt);}
+    }
+    return persisted;
+  }
   function koreaDate(value=Date.now()){
     try{
       const d=new Date(value);if(!Number.isFinite(d.getTime()))return'';
@@ -212,5 +228,5 @@
     if(view.kind==='cached'||view.kind==='unavailable'||view.saveState==='error'){const retry=doc.createElement('button');retry.type='button';retry.textContent='새로고침하여 다시 확인';retry.onclick=()=>browser.location.reload();body.appendChild(retry);}
   }
   function install(win){browser=win;win.addEventListener('sf-core-ready',renderProof);win.addEventListener('sf-data-refreshed',()=>queueMicrotask(renderProof));win.document.addEventListener('change',e=>{if(e.target?.id==='month')queueMicrotask(renderProof);});renderProof();}
-  return {requestJson,validateShared,monthSummary,lastDataDate,sourceAsOfDate,periodBasis,koreaDate,same,changes,applyChanges,mergeUpload,createWriter,setView,getView:()=>({...view}),install,renderProof,validDate};
+  return {requestJson,validateShared,monthSummary,lastDataDate,cachedSalesRevision,cacheSalesSnapshot,sourceAsOfDate,periodBasis,koreaDate,same,changes,applyChanges,mergeUpload,createWriter,setView,getView:()=>({...view}),install,renderProof,validDate};
 });

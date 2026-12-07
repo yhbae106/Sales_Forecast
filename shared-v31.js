@@ -45,7 +45,10 @@ function acceptShared(got,submittedSettings){
   let pendingConflict='',storageWarning='';try{reliability.applyChanges(settingsOf(got),pending)}catch(error){pendingConflict='공용 저장은 확인했습니다. 아직 저장하지 않은 설정이 다른 사용자의 변경과 겹칩니다. 새로고침 후 설정을 다시 확인해 주세요.'}
   const local=reliability.applyChanges(settingsOf(got),pending,false);
   window.__sfSettingsBase=reliability.applyChanges(settingsOf(got),pending.map(change=>({...change,after:change.before})),false);
-  try{localStorage.setItem(STORE,JSON.stringify({...localState(),mbo:local.mbo,gmbo:local.gmbo,sched:local.sched,up:got.uploads}));localStorage.setItem(CLOSE_KEY,JSON.stringify(local.closedVendors))}catch(e){storageWarning='공용 저장은 확인했지만 브라우저 저장 공간이 부족합니다. 다음 접속 시 공용 자료를 다시 읽습니다.'}
+  const salesState={...localState(),mbo:local.mbo,gmbo:local.gmbo,sched:local.sched,up:got.uploads,sourceFiles:got.sourceFiles||[]};
+  window.__SF_BOOTSTRAP_LEAN=salesState;
+  window.__SF_SHARED_STORAGE_FAILED=!reliability.cacheSalesSnapshot(localStorage,salesState,local.closedVendors,got.updatedAt);
+  if(window.__SF_SHARED_STORAGE_FAILED)storageWarning='공용 저장은 확인했지만 브라우저 저장 공간이 부족합니다. 다음 접속 시 공용 자료를 다시 읽습니다.';
   window.__sfSharedMeta=got;window.__SF_SHARED_UPLOADS=got.uploads;window.__SF_SHARED_LAST=lastDateOf(got);window.__SF_DISPLAY_DATE=lastDateOf(got);window.__SF_SHARED_CLOSED=got.closedVendors||{};window.__SF_UI_TEXT=got.uiText&&typeof got.uiText==='object'?got.uiText:{};window.__SF_DASHBOARD_THEME='default';document.documentElement.dataset.sfTheme='default';window.__SF_LAST_UPLOAD_DIFF=got.lastUploadDiff||null;
   reliability.setView({kind:'live',shared:got,checkedAt:new Date().toISOString(),saveState:pendingConflict?'error':'saved',message:[pendingConflict,storageWarning].filter(Boolean).join(' ')});return got;
 }
