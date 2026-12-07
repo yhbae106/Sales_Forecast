@@ -22,7 +22,7 @@ function measures(m){
  if(m.paceBaseGap)engineGapBasis={key:basisKey,gap:num(m.paceBaseGap.querySelector('.value')?.textContent)};
  const baseGap=engineGapBasis?.key===basisKey?engineGapBasis.gap:null;
  const paceGap=hasForecast&&paceCurrent!=null?Math.max(0,target-paceCurrent):baseGap!=null?baseGap:target!=null&&cur!=null?Math.max(0,target-cur):null;
- return{mbo,cur,target,paceCurrent,mboGap,paceGap,mboRate:mbo&&cur!=null?(cur/mbo*100).toFixed(1)+'%':'-',paceRate:target&&paceCurrent!=null?(paceCurrent/target*100).toFixed(1)+'%':'-'};
+ return{mbo,cur,target,paceCurrent,mboGap,paceGap,mboRate:mbo&&cur!=null?(cur/mbo*100).toFixed(1)+'%':'-',paceRate:target&&paceCurrent!=null?window.SFSalesPace.formatRate(hasForecast?(forecast.paceRate??paceCurrent/target):paceCurrent/target):'-'};
 }
 function apply(){
  if(busy)return;const cards=$('#cards');if(!cards)return;let m=cardMap();

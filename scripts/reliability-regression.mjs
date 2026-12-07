@@ -302,6 +302,7 @@ function forecastRuntime(){
   const document={querySelector:s=>s==='#month'?{value:'2026-10'}:s==='#mbo'?{value:'250'}:null,querySelectorAll:()=>[],addEventListener:()=>{}};
   const local=storage({sales_forecast_v16:JSON.stringify({up:uploaded,mbo:{'2026-10':250},sched:{}})}),window={SFDataReliability:R,__sfSharedMeta:{sourceFiles:[{month:'2026-10',fileName:'261026.xlsx',lastDate:'2026-10-20'}]},SEED_DATA:{dailyRecords:[],krHolidays2026:{'2026-10-09':'한글날'},customHolidaysByMonth:{}},addEventListener:()=>{},dispatchEvent:()=>{}};
   const context=vm.createContext({window,document,localStorage:local,setTimeout:()=>0,clearTimeout:()=>{},requestAnimationFrame:()=>{},Event});
+  vm.runInContext(fs.readFileSync(new URL('../sales-pace.js',import.meta.url),'utf8'),context);
   vm.runInContext(fs.readFileSync(new URL('../boundary-forecast-v113.js',import.meta.url),'utf8'),context);
   const radar=fs.readFileSync(new URL('../decision-radar-v93.js',import.meta.url),'utf8').replace('render();setTimeout(render,700);window.__SF_DECISION_RADAR_V94=true;','window.__radarTest={analyze,trendSvg,KEY,biz};');
   vm.runInContext(radar,context);
@@ -312,49 +313,71 @@ function forecastRuntime(){
 await test('actual radar and top forecast collapse to booked sales when all eight vendors close',()=>{
   const {window,current}=forecastRuntime();const analysis=window.__radarTest.analyze();window.__forecastTest();
   assert.equal(analysis.allClosed,true);assert.equal(analysis.last,'2026-10-26');assert.equal(analysis.salesLast,'2026-10-20');assert.equal(analysis.forecast,current);assert.equal(analysis.needDaily,0);assert.equal(window.__SF_FORECAST_V81.date,'2026-10-26');assert.equal(window.__SF_FORECAST_V81.salesLast,'2026-10-20');assert.equal(window.__SF_FORECAST_V81.forecast,current);assert.equal(window.__SF_FORECAST_V81.allClosed,true);
-  assert.equal(analysis.mboMetDisplay,true);assert.equal(analysis.closeSignal,'MBO 달성');
+  assert.equal(analysis.mboMet,false);assert.equal(analysis.closeSignal,'마감완료 · MBO 미달');
   const chart=window.__radarTest.trendSvg(analysis);assert.ok(!chart.includes('-0.0억'),'a displayed achieved target must not show a negative zero shortfall');assert.match(chart,/최근 3개월 평균/);
   assert.ok(!window.__radarTest.biz('2026-10').includes('2026-10-09'));
 });
-await test('300eok planning cap never reduces booked sales or overrides a final close',()=>{
+await test('as-of attainment sets the open forecast on both sides of each monthly MBO',()=>{
   const {window}=forecastRuntime();
-  for(const allClosed of [false,true]){
-    const result=window.__sfBoundaryAdjust({current:320e8,mbo:250e8,rawProgress:.8,elapsedBiz:10,totalBiz:20,allClosed});
-    assert.equal(result.forecast,320e8);assert.equal(result.operatingMax,300e8);assert.equal('operatingMin' in result,false);
-    assert.equal(result.rolloverPotential,0);
+  for(const mbo of [240e8,300e8,350e8]){
+    for(const elapsedBiz of [1,5,19]){
+      const rawProgress=.25,goal=mbo*rawProgress;
+      for(const current of [0,goal*.95,goal-1,goal,goal+1,goal*1.052,mbo+1]){
+        const r=window.__sfBoundaryAdjust({current,mbo,rawProgress,histProgress:[.25,.25,.25],
+          recentAvg:240e8,historySamples:[{close:240e8,remaining:180e8}],elapsedBiz,totalBiz:20});
+        assert.equal(r.goal,goal);
+        assert.equal(r.paceRate,current/goal);
+        assert.equal(r.forecast,mbo*r.paceRate);
+        assert.equal(Math.sign(r.forecast-mbo),Math.sign(current-goal));
+        assert.ok(r.forecast>=current);
+        const label=window.SFSalesPace.formatRate(r.paceRate);
+        if(current!==goal){
+          assert.notEqual(label,'100.0%');
+          assert.notEqual(window.SFSalesPace.formatAmount(r.forecast,mbo),window.SFSalesPace.formatAmount(mbo,mbo));
+        }
+      }
+    }
   }
-  const finalized=window.__sfBoundaryAdjust({current:290e8,mbo:250e8,rawProgress:.5,elapsedBiz:20,totalBiz:20,allClosed:false});
-  assert.equal(finalized.forecast,290e8);assert.equal(finalized.ruleApplied,'end-of-business-month');
 });
-await test('historical months below 230 and above 300 remain eligible without artificial minimum',()=>{
+await test('December 7 snapshot stays above 300 at 105.2% using the unrounded rate',()=>{
+  const {window}=forecastRuntime(),mbo=300e8,current=8953980127;
+  const r=window.__sfBoundaryAdjust({current,mbo,rawProgress:8507539347.206616/mbo,recentAvg:280e8,elapsedBiz:5,totalBiz:22});
+  assert.equal(window.SFSalesPace.formatRate(r.paceRate),'105.2%');
+  assert.equal(window.SFSalesPace.formatAmount(r.forecast,mbo),'315.7');
+  assert.ok(Math.abs(r.forecast-31574276985.06)<.01);
+});
+await test('closed months use booked sales and compare attainment with the full MBO',()=>{
   const {window}=forecastRuntime();
-  const result=window.__sfBoundaryAdjust({
-    current:65e8,mbo:0,recentAvg:200e8,rawProgress:.6,histProgress:[.45,.5,.55],
+  for(const state of [{allClosed:true},{pastMonth:true},{elapsedBiz:20}]){
+    for(const current of [249.96e8,320e8]){
+      const mbo=250e8;
+      const result=window.__sfBoundaryAdjust({current,mbo,rawProgress:.5,elapsedBiz:10,totalBiz:20,...state});
+      assert.equal(result.forecast,current);assert.equal(result.goal,mbo);assert.equal(result.paceRate,current/mbo);
+    }
+  }
+});
+await test('absent goals use historical sales and absent progress uses actual business-day progress',()=>{
+  const {window}=forecastRuntime();
+  const sample={current:65e8,mbo:0,recentAvg:200e8,rawProgress:.6,histProgress:[.45,.5,.55],
     historySamples:[{close:180e8,remaining:45e8},{close:205e8,remaining:55e8},{close:315e8,remaining:70e8}],
-    elapsedBiz:15,totalBiz:20,allClosed:false
-  });
-  assert.equal(result.historicalSampleCount,3);
-  assert.ok(result.forecast>=65e8&&result.forecast<230e8,'no 230eok floor should be imposed');
-  assert.equal(result.rolloverPotential,0);assert.equal(result.operatingMax,300e8);
+    elapsedBiz:15,totalBiz:20};
+  const without=window.__sfBoundaryAdjust(sample);
+  assert.equal(without.historicalSampleCount,3);assert.equal(without.paceRate,null);
+  assert.ok(without.forecast>=65e8&&without.forecast<230e8);
+  const above=window.__sfBoundaryAdjust({...sample,current:325e8,recentAvg:380e8});
+  assert.ok(above.forecast>300e8);
+  const fallback=window.__sfBoundaryAdjust({current:80e8,mbo:300e8,elapsedBiz:5,totalBiz:20});
+  assert.equal(fallback.progressForGoal,.25);assert.equal(fallback.forecast,320e8);
+  const returns=window.__sfBoundaryAdjust({current:310e8,mbo:300e8,rawProgress:1.08,elapsedBiz:19,totalBiz:20});
+  assert.equal(returns.forecast,310e8);
 });
-await test('unbooked projected sales above 300 become only a possible next-month rollover',()=>{
-  const {window}=forecastRuntime();
-  const result=window.__sfBoundaryAdjust({
-    current:280e8,mbo:290e8,recentAvg:300e8,rawProgress:.75,histProgress:[.78,.8,.82],
-    historySamples:[{close:290e8,remaining:90e8},{close:300e8,remaining:100e8},{close:315e8,remaining:110e8}],
-    elapsedBiz:15,totalBiz:20,allClosed:false
-  });
-  assert.equal(result.forecast,300e8);assert.ok(result.grossForecast>300e8);
-  assert.ok(result.rolloverPotential>0);assert.equal(result.ruleApplied,'possible-next-month-rollover');
-  assert.equal(result.observedCurrent,280e8);
-});
-await test('radar and top forecast use the same 300eok boundary model and history',()=>{
+await test('radar and top forecast use the same date, pace target and unrounded projection',()=>{
   const {window}=forecastRuntime();window.__SF_SHARED_CLOSED={'2026-10':[]};
   const radar=window.__radarTest.analyze();window.__forecastTest();
   const top=window.__SF_FORECAST_V81;
   assert.equal(radar.allClosed,false);assert.equal(top.allClosed,false);
-  assert.ok(Math.abs(radar.forecast-top.forecast)<1,'radar and top card forecasts must agree');
-  assert.equal(radar.boundary?.historicalSampleCount,top.boundary?.historicalSampleCount);
-  assert.equal(radar.boundary?.operatingMax,300e8);
+  assert.equal(radar.last,top.date);assert.equal(radar.boundary.goal,top.goal);
+  assert.equal(radar.forecastRate,top.paceRate);assert.equal(radar.forecast,top.forecast);
+  assert.equal(radar.boundary.historicalSampleCount,top.boundary.historicalSampleCount);
 });
 console.log('RELIABILITY COMPLETE:',count,'behavioral cases');

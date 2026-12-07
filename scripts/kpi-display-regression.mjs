@@ -29,6 +29,7 @@ function fixture(initial={}){
   const window={addEventListener:()=>{},dispatchEvent:e=>{events.push(e.type);notifications++;}};
   const flush=()=>{let guard=500;while(timers.length&&guard--){timers.shift()();}assert.ok(guard>0,'KPI updates must settle without a MutationObserver loop');};
   const context=vm.createContext({window,document,MutationObserver:class{constructor(fn){this.fn=fn;}observe(){observers.push(this.fn);}},setTimeout:fn=>{timers.push(fn);return timers.length;},Event:class{constructor(type){this.type=type;}}});
+  vm.runInContext(fs.readFileSync(new URL('../sales-pace.js',import.meta.url),'utf8'),context);
   vm.runInContext(source,context,{filename:'kpi-layout-v37.js'});flush();
   const card=key=>cards.children.find(c=>c.dataset.kpiKey===key);
   return{cards,month,window,flush,fresh,card,value:key=>card(key)?.querySelector('.value')?.textContent,summary:()=>elements.get('#kpiFlowSummary'),notifications:()=>notifications,replacements:()=>replacements,mutate:changed};
