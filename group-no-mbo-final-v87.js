@@ -9,6 +9,7 @@ function render(){
  if(!sel||!input||!table||!month)return false;
  const g=sel.value,raw=String(input.value??'').trim();
  if(!g||g==='__ALL_PRODUCTS__'||raw!=='')return false;
+ if(window.sfRenderGroupSimulation){window.sfRenderGroupSimulation();return true}
  const d=build(),hist=d.months.filter(m=>m<month),show=hist,last=hist.at(-1)||'',cur=d.by[month]?.[g]||{total:0,outside:0,v:{}},maps={},aligned={},getPace=window.__sfVendorPaceContext,pace=typeof getPace==='function'?getPace(month,hist):null;
  for(const m of show)maps[m]=d.by[m]?.[g]||{total:0,outside:0,v:{}};
  if(pace?.available&&pace.month===month){for(const r of d.dayRecords){const m=r.d.slice(0,7);if(r.g!==g||!pace.cuts[m]||r.d>pace.cuts[m])continue;const x=aligned[m]||(aligned[m]={total:0,outside:0,v:{}});x.total+=r.a;if(KEY.includes(r.v))x.v[r.v]=(x.v[r.v]||0)+r.a;else x.outside+=r.a}}

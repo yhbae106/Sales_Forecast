@@ -2,11 +2,34 @@
 const $=s=>document.querySelector(s),N=v=>Number(v||0),W=v=>(N(v)/1e8).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:1}),P=v=>window.SFSalesPace.formatRate(v);
 const STORE='sales_forecast_v16',CLOSE_KEY='sales_forecast_vendor_closed_v66';
 const KEY=['백제약품영등포지점','백제약품(주)영남본부','대전백제약품','백제약품(주)원주지점','(주)인천약품','(주)복산나이스','유진약품(주)','아이팜코리아(주)'];
-let cache=null,cacheSig='',timer=null;
-function state(){try{const z=JSON.parse(localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}');return{mbo:z.mbo||{},sched:window.sfForecastSchedule(z.sched),up:z.up||z.uploadRows||z.uploads||[]}}catch(e){return{mbo:{},sched:window.sfForecastSchedule(),up:window.__SF_SHARED_UPLOADS||[]}}}
+const EMPTY_ROWS=[];
+let cache=null,timer=null,storedSource,storedSettings;
+function state(){
+ let z;
+ try{
+  const raw=localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15');
+  if(raw!==storedSource){storedSettings=raw?JSON.parse(raw):null;storedSource=raw}
+  z=storedSettings;
+ }catch{}
+ z=z||window.__SF_BOOTSTRAP_LEAN||{};
+ const up=z.up||z.uploadRows||z.uploads;
+ return{mbo:z.mbo||window.__sfSharedMeta?.mbo||{},sched:window.sfForecastSchedule(z.sched),up:Array.isArray(up)&&up.length?up:window.__SF_SHARED_UPLOADS||EMPTY_ROWS}
+}
 function closeState(){let local={};try{local=JSON.parse(localStorage.getItem(CLOSE_KEY)||'{}')}catch(e){}const shared=window.__SF_SHARED_CLOSED;return shared&&typeof shared==='object'?{...local,...shared}:local}
-function allClosed(m){const closed=new Set(closeState()[m]||[]);return KEY.every(v=>closed.has(v))}
-function build(){const z=state(),seed=window.SEED_DATA?.dailyRecords||[],up=z.up||[],sig=seed.length+'|'+up.length+'|'+(window.__SF_SHARED_LAST||'');if(cache&&sig===cacheSig)return{...cache,z};const rep=new Set(up.map(r=>r.d||r.date)),dailies={};for(const r of seed){const d=r.date;if(!d||rep.has(d))continue;(dailies[d.slice(0,7)]||(dailies[d.slice(0,7)]={}))[d]=((dailies[d.slice(0,7)]||{})[d]||0)+N(r.amount)}for(const r of up){const d=r.d||r.date;if(!d)continue;(dailies[d.slice(0,7)]||(dailies[d.slice(0,7)]={}))[d]=((dailies[d.slice(0,7)]||{})[d]||0)+N(r.a??r.amount)}const totals={};Object.entries(dailies).forEach(([m,o])=>totals[m]=Object.values(o).reduce((s,a)=>s+N(a),0));cache={dailies,totals,months:Object.keys(dailies).sort()};cacheSig=sig;return{...cache,z}}
+function build(){
+ const z=state(),seed=window.SEED_DATA?.dailyRecords||EMPTY_ROWS,up=z.up;
+ if(cache?.seed===seed&&cache.up===up)return{...cache,z};
+ const replaced=new Set(up.map(r=>r.d||r.date)),dailies={};
+ function add(date,amount){
+  if(!date)return;
+  const month=date.slice(0,7),days=dailies[month]||(dailies[month]={});
+  days[date]=(days[date]||0)+N(amount);
+ }
+ for(const r of seed)if(!replaced.has(r.date))add(r.date,r.amount);
+ for(const r of up)add(r.d||r.date,r.a??r.amount);
+ const totals=Object.fromEntries(Object.entries(dailies).map(([m,days])=>[m,Object.values(days).reduce((s,a)=>s+a,0)]));
+ cache={seed,up,dailies,totals,months:Object.keys(dailies).sort()};return{...cache,z}
+}
 function biz(m){const[y,mo]=m.split('-').map(Number),a=[],kr=window.SEED_DATA?.krHolidays2026||{},custom=window.SEED_DATA?.customHolidaysByMonth||{},hol=new Set(Object.keys(kr).filter(d=>d.slice(0,7)===m));const x=custom[m];if(Array.isArray(x))x.forEach(d=>hol.add(String(d)));else if(x&&typeof x==='object')Object.keys(x).forEach(d=>hol.add(d));for(let d=new Date(y,mo-1,1);d.getMonth()===mo-1;d.setDate(d.getDate()+1)){const ds=`${y}-${String(mo).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;if(d.getDay()!=0&&d.getDay()!=6&&!hol.has(ds))a.push(ds)}return a}
 function latest(o){return Object.keys(o||{}).sort().at(-1)||null}function asOfDate(m,o){const salesLast=latest(o);return window.SFDataReliability?.sourceAsOfDate(window.__sfSharedMeta||{},m,salesLast)||salesLast}function cum(o,d){let s=0;for(const [x,v] of Object.entries(o||{}))if(x<=d)s+=v;return s}
 function schedIndex(m,date){if(!date)return null;const b=biz(m),n=b.filter(x=>x<=date).length;return Math.max(0,Math.min(b.length-1,n-1))}
@@ -22,7 +45,7 @@ function progress(m,d,data){
  hist.forEach(h=>{
   const f=data.totals[h],cut=eq(h,ph,bounds(h,hist,data.z.sched));
   const booked=cum(data.dailies[h],cut),r=booked/f;
-  if(Number.isFinite(r)&&r>=0&&r<1.4){vals.push(r);samples.push({month:h,close:f,progress:r,remaining:Math.max(0,f-booked)})}
+  if(Number.isFinite(r)&&r>=0&&r<1.4){vals.push(r);samples.push({month:h,cut,close:f,progress:r,remaining:Math.max(0,f-booked)})}
  });
  const p=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:0;
  window.__SF_PROGRESS_DETAIL={month:m,date:d,hist:[...hist],vals:[...vals],samples,p};
@@ -37,11 +60,14 @@ function cardMap(){
 }function setCard(c,val,sub,cls){if(!c)return;const v=c.querySelector('.value'),s=c.querySelector('.sub')||c.querySelector('.sf-state-meta');if(v){v.textContent=val;v.classList.remove('good','warn','bad','info');if(cls)v.classList.add(cls)}if(s&&sub!=null)s.textContent=sub}
 function patch(){
  const m=$('#month')?.value||'',data=build(),o=data.dailies[m]||{},salesLast=latest(o),d=asOfDate(m,o);
- if(!m||!d)return;
+ if(!m||!d){
+  if(window.__SF_FORECAST_V81){window.__SF_FORECAST_V81=null;window.dispatchEvent(new Event('sf-forecast-updated'))}
+  return;
+ }
  const stored=data.z.mbo?.[m],mboValue=stored==null?Number($('#mbo')?.value||0):Number(stored);
  const M=Math.max(0,Number.isFinite(mboValue)?mboValue:0)*1e8;
  const cur=data.totals[m]||0,p=progress(m,d,data);
- const closed=allClosed(m),detail=window.__SF_PROGRESS_DETAIL||{};
+ const closedVendors=closeState()[m]||[],closed=KEY.every(v=>closedVendors.includes(v)),detail=window.__SF_PROGRESS_DETAIL||{};
  const hist=detail.hist||data.months.filter(x=>x<m&&data.totals[x]>0).slice(-5);
  const recentHist=hist.slice(-3),recentAvg=recentHist.length?recentHist.reduce((s,h)=>s+N(data.totals[h]),0)/recentHist.length:0;
  const b=biz(m),elapsedBiz=Math.max(1,b.filter(x=>x<=d).length);
@@ -63,8 +89,10 @@ function patch(){
  setCard(cm['예상 마감'],window.SFSalesPace.formatAmount(forecast,M)+'억',forecastSub,M>0&&forecast>=M?'good':'warn');
  if(M>0)setCard(cm['예상 MBO 달성률'],P(paceRate),final?'실제 누계 ÷ MBO':'예상 마감 ÷ MBO',forecast>=M?'good':'warn');
  window.__SF_FORECAST_V81={month:m,date:d,salesLast,progress:p,goalProgress:progressForGoal,goal,paceRate,forecast,
-  rawForecast:adj.rawForecast,effectiveCurrent:cur,allClosed:closed,boundary:adj,ruleApplied};
+  rawForecast:adj.rawForecast,effectiveCurrent:cur,allClosed:closed,boundary:adj,ruleApplied,closedVendors,
+  historyCuts:Object.fromEntries(detail.samples.map(s=>[s.month,s.cut]))};
+ window.dispatchEvent(new Event('sf-forecast-updated'));
 }
 function schedule(delay=60){clearTimeout(timer);timer=setTimeout(patch,delay)}
-document.addEventListener('change',e=>{if(e.target?.id==='month')schedule()});window.addEventListener('sf-settings-committed',()=>schedule(30));window.addEventListener('sf-vendor-close-change',()=>schedule(30));window.addEventListener('sf-data-refreshed',()=>{cache=null;cacheSig='';schedule(20)});window.addEventListener('sf-core-ready',()=>schedule(120));setTimeout(()=>schedule(0),900);
+document.addEventListener('change',e=>{if(e.target?.id==='month')schedule()});window.addEventListener('sf-settings-committed',()=>schedule(30));window.addEventListener('sf-vendor-close-change',()=>schedule(30));window.addEventListener('sf-data-refreshed',()=>{cache=null;schedule(20)});window.addEventListener('sf-core-ready',()=>schedule(120));setTimeout(()=>schedule(0),900);
 })();

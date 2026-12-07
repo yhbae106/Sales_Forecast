@@ -121,6 +121,14 @@ test('initial upper product selection hydrates lower SKU and the saved target',(
   assert.match(f.compare.innerHTML,/릭시아나 30mg/);assert.doesNotMatch(f.compare.innerHTML,/펙수클루 40mg/);assert.equal(f.writes(),0);
 });
 
+test('clearing a displayed target keeps the current group forecast accessible',()=>{
+  const f=fixture({group:G1});
+  f.input('');f.window.sfRenderGroupSimulation();f.flush();
+  assert.equal(f.get('groupRate').textContent,'목표 미입력');
+  assert.match(f.get('groupTargetTable').innerHTML,/예상 마감/);
+  assert.equal(f.writes(),0);
+});
+
 test('upper dropdown updates SKU and resets an unavailable vendor',()=>{
   const f=fixture({group:G1,vendor:A});f.change('groupTarget',G2);
   assert.equal(f.get('v51Group').value,G2);assert.equal(f.get('groupMbo').value,'5');assert.equal(f.get('v51Vendor').value,'');

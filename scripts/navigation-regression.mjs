@@ -70,4 +70,8 @@ test('Excel reads an unrounded rate and leaves a missing benchmark empty',()=>{
   assert.equal(data[0],.9996*100);
   assert.equal(data[1],null);
 });
+test('Excel retains the whole-won forecast beneath a rounded amount in 억',()=>{
+  const result=exporter()({rows:[{dataset:{},cells:[{innerText:'3.87',dataset:{sfForecastWon:'386912345'}}]}]});
+  assert.equal(Math.round(result[0][0]*1e8),386912345);
+});
 console.log(`Navigation and export regressions passed (${checks} scenarios).`);
