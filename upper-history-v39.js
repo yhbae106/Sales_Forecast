@@ -6,7 +6,6 @@ function style(){if($('#upperHistoryV39Style'))return;const s=document.createEle
 const emptyRows=[];
 let dataCache=null, savedText, savedState={};
 function state(){
- if(window.__SF_SHARED_STORAGE_FAILED&&window.__SF_BOOTSTRAP_LEAN)return window.__SF_BOOTSTRAP_LEAN;
  try{
   const text=localStorage.getItem('sales_forecast_v16')||localStorage.getItem('sales_forecast_v15')||'{}';
   if(text!==savedText){savedState=JSON.parse(text)||{};savedText=text}

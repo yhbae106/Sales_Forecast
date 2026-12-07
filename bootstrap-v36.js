@@ -22,11 +22,20 @@ function readPublishedShared(){
 }
 async function readSharedApi(){
   const expected=expectedShared();let lastError;
-  // A new save can reach main before Pages. Ordinary readers on a restricted
-  // network can load the compressed same-origin file without a second external timeout.
-  const readers=expected?[readRawShared,readContentsShared,readPublishedShared]:[readRawShared,readPublishedShared,readContentsShared];
+  // Pages serves the compressed data from the dashboard's origin. Right after a
+  // master save, main can already have a revision that Pages is still deploying.
+  const readers=expected?[readRawShared,readContentsShared,readPublishedShared]:[readPublishedShared,readRawShared,readContentsShared];
+  const seen=reliability.cachedSalesRevision(localStorage);
   for(const read of readers){
-    try{const shared=validateShared(await read());if(matchesExpected(shared,expected)){if(expected)try{sessionStorage.removeItem(EXPECT_KEY)}catch(e){}return shared}lastError=new Error('방금 저장한 공용 자료의 반영을 아직 확인하지 못했습니다. 새로고침하여 다시 확인해 주세요.')}
+    try{
+      const shared=validateShared(await read());
+      if(read!==readContentsShared&&seen>0&&!(Date.parse(shared.updatedAt)>=seen))continue;
+      if(matchesExpected(shared,expected)){
+        if(expected)try{sessionStorage.removeItem(EXPECT_KEY)}catch(e){}
+        return shared;
+      }
+      lastError=new Error('방금 저장한 공용 자료의 반영을 아직 확인하지 못했습니다. 새로고침하여 다시 확인해 주세요.');
+    }
     catch(error){if(error.name==='AbortError')throw error;lastError=error}
   }
   throw lastError||new Error('공용 자료를 확인하지 못했습니다.');
@@ -43,14 +52,14 @@ async function hydrate(){
   if (shared.closedVendors == null) try { localClosed = JSON.parse(localStorage.getItem(CLOSE_KEY) || '{}'); } catch {}
   const lean={mbo:shared.mbo??local.mbo??{},gmbo:shared.gmbo??local.gmbo??local.groupMbo??{},sched:shared.sched??local.sched??{},up,sourceFiles:shared.sourceFiles||[]};
   window.__SF_BOOTSTRAP_LEAN=lean;window.__SF_SHARED_CLOSED=shared.closedVendors??localClosed;
-  try{localStorage.setItem(STORE,JSON.stringify(lean));localStorage.setItem(CLOSE_KEY,JSON.stringify(window.__SF_SHARED_CLOSED));window.__SF_SHARED_STORAGE_FAILED=false}catch(e){window.__SF_SHARED_STORAGE_FAILED=true}
+  window.__SF_SHARED_STORAGE_FAILED=!reliability.cacheSalesSnapshot(localStorage,lean,window.__SF_SHARED_CLOSED,shared.updatedAt);
   const last=lastDate(shared);window.__SF_SHARED_LAST=last;window.__SF_DISPLAY_DATE=displayDate(shared,last);
   reliability.setView({kind:'live',shared,checkedAt:new Date().toISOString(),message:window.__SF_SHARED_STORAGE_FAILED?'현재 공용 자료를 표시합니다. 브라우저 저장 공간이 부족해 오프라인 사본은 갱신하지 못했습니다.':''});return last;
 }
-function installMemoryStore(){if(!window.__SF_SHARED_STORAGE_FAILED)return()=>{};const orig=Storage.prototype.getItem;Storage.prototype.getItem=function(k){if(this===localStorage&&(k===STORE||k==='sales_forecast_v15'))return JSON.stringify(window.__SF_BOOTSTRAP_LEAN||{});if(this===localStorage&&k===CLOSE_KEY)return JSON.stringify(window.__SF_SHARED_CLOSED||{});return orig.call(this,k)};return()=>{Storage.prototype.getItem=orig}}
+function installMemoryStore(){if(!window.__SF_SHARED_STORAGE_FAILED||localStorage.keepForTab)return()=>{};const orig=Storage.prototype.getItem;Storage.prototype.getItem=function(k){if(this===localStorage&&(k===STORE||k==='sales_forecast_v15'))return JSON.stringify(window.__SF_BOOTSTRAP_LEAN||{});if(this===localStorage&&k===CLOSE_KEY)return JSON.stringify(window.__SF_SHARED_CLOSED||{});return orig.call(this,k)};return()=>{Storage.prototype.getItem=orig}}
 function useCached(error){
   const local=readLocal();let cached=null;
-  try{cached=validateShared({uploads:local.up||local.uploadRows||local.uploads||[],sourceFiles:local.sourceFiles||[]})}catch(e){window.__SF_BOOTSTRAP_LEAN={mbo:{},gmbo:{},sched:{},up:[]};window.__SF_SHARED_STORAGE_FAILED=true}
+  try{cached=validateShared({uploads:local.up||local.uploadRows||local.uploads||[],sourceFiles:local.sourceFiles||[]})}catch(e){window.__SF_BOOTSTRAP_LEAN={mbo:{},gmbo:{},sched:{},up:[]};localStorage.keepForTab?.(STORE,JSON.stringify(window.__SF_BOOTSTRAP_LEAN));window.__SF_SHARED_STORAGE_FAILED=true}
   const hasCached=!!cached?.uploads.length;
   window.__SF_SHARED_LAST=hasCached?lastDate(cached):'';window.__SF_DISPLAY_DATE=hasCached?displayDate(cached,window.__SF_SHARED_LAST):'';
   reliability.setView({kind:hasCached?'cached':'unavailable',shared:cached,checkedAt:'',message:error.message});
