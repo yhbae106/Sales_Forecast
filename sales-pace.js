@@ -1,12 +1,28 @@
 (() => {
   'use strict';
 
-  // A worksheet stores percentage points, as in the existing SKU (%) column.
-  // Retain more digits only when rounding would put a result on the wrong side of 100.
-  function displayDigits(points) {
+  // Use more precision only when rounding would hide which side of the target a value is on.
+  function displayDigits(value, target = 100, limit = 10) {
     let digits = 1;
-    while (digits < 10 && points < 100 && Number(points.toFixed(digits)) === 100) digits++;
+    while (digits < limit && value !== target && value.toFixed(digits) === target.toFixed(digits)) digits++;
     return digits;
+  }
+
+  function formatRate(rate) {
+    if (!Number.isFinite(rate)) return '-';
+    const points = rate * 100, label = points.toFixed(displayDigits(points));
+    if (rate !== 1 && Number(label) === 100) return rate < 1 ? '100% 미만' : '100% 초과';
+    return label + '%';
+  }
+
+  function formatAmount(amount, mbo) {
+    const value = amount / 1e8, target = mbo / 1e8;
+    const digits = mbo > 0 ? displayDigits(value, target, 8) : 1;
+    const format = (n, d) => n.toLocaleString('ko-KR', {minimumFractionDigits:d, maximumFractionDigits:d});
+    if (mbo > 0 && amount !== mbo && value.toFixed(digits) === target.toFixed(digits)) {
+      return (amount < mbo ? '< ' : '> ') + format(target, 1);
+    }
+    return format(value, digits);
   }
 
   function cell(rate, view, title = '') {
@@ -16,9 +32,7 @@
     let label = '—';
     if (available) {
       tone = vendor ? (rate >= 1 ? 'v39-rate-good' : 'v39-rate-bad') : (rate >= 1 ? 'v61-pos' : 'v61-neg');
-      const points = rate * 100;
-      const number = points.toFixed(displayDigits(points));
-      label = points < 100 && Number(number) === 100 ? '100% 미만' : number + '%';
+      label = formatRate(rate);
       if (view !== 'sku') label = '(' + label + ')';
     }
     if (vendor || view === 'group') {
@@ -52,5 +66,5 @@
     }
   }
 
-  window.SFSalesPace = {cell, readCell, formatWorksheet};
+  window.SFSalesPace = {cell, readCell, formatWorksheet, formatRate, formatAmount};
 })();

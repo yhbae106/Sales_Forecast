@@ -245,15 +245,12 @@ const radar = read('decision-radar-v93.js');
 const finalLayout = read('final-layout-v53.js');
 const forecastProgress = read('forecast-progress-v81.js');
 const boundaryForecast = read('boundary-forecast-v113.js');
-if (!boundaryForecast.includes('MAX_CLOSE=300*EOK') || boundaryForecast.includes('MIN_CLOSE=')) fail('forecast boundary must use 300eok maximum without a lower bound');
-if (boundaryForecast.includes('managed-minimum-recovery') || boundaryForecast.includes('below-operating-range-risk')) fail('outdated 230eok recovery branches must be removed');
-if (!boundaryForecast.includes('rolloverPotential=forecast-MAX_CLOSE')) fail('rollover scenario must separate only projected unbooked excess demand');
-if (!boundaryForecast.includes('forecast=current;ruleApplied=') || !boundaryForecast.includes('actual-above-ceiling')) fail('booked sales and finalized closes must never be capped');
+if (/MAX_CLOSE|MIN_CLOSE|possible-next-month-rollover/.test(boundaryForecast)) fail('an open-month forecast must be able to finish on either side of the monthly MBO');
 if (!forecastProgress.includes('data.months.filter(x=>x<m&&data.totals[x]>0).slice(-5)')) fail('forecast training must use the five latest positive historical closes');
 if (forecastProgress.includes('230e8') || forecastProgress.includes('270억') || forecastProgress.includes('230억') || forecastProgress.includes('230~270')) fail('obsolete lower threshold survives in forecast display or training');
 if (index.includes('통상 230~270억')) fail('obsolete operating range survives in dashboard help text');
-if (!radar.includes('histProgress:progressVals,historySamples') || !radar.includes('prevMonthClose:total(pm)')) fail('radar must use the same historical inputs as the top forecast');
-ok('300eok planning ceiling, no 230eok floor, and consistent forecast training');
+if (!radar.includes('histProgress:progressVals,historySamples') || !radar.includes('window.sfForecastSchedule(z.sched)')) fail('radar must use the same historical inputs as the top forecast');
+ok('uncapped monthly pace projection and consistent forecast training');
 const sharedRuntime = read('shared-v31.js');
 if (!packed.includes('"decision-radar-v93.js": function')) fail('decision radar is missing from the runtime bundle');
 if (!exportLoader.includes("'decision-radar-v93.js'")) fail('decision radar is not loaded by final UI loader');
@@ -291,13 +288,9 @@ const histValueAt=radar.indexOf('fill="#F1F5F9"');
 if (trendLineAt<0||histValueAt<trendLineAt) fail('historical numeric labels must render after the trend line so the line cannot cover them');
 
 if (!radar.includes('allClosed=KEY.every(name=>closed.has(name))')) fail('decision radar must detect all managed vendors closed');
-if (!radar.includes("const E1=v=>Math.round((N(v)/1e8)*10)/10")) fail('decision radar must compare MBO status using displayed one-decimal eok values');
-if (!radar.includes('mboMetDisplay=mbo?E1(current)>=E1(mbo):false')) fail('closed MBO achievement must use rounded display values');
-if (!radar.includes("closeSignal='MBO 달성'")) fail('rounded closed-MBO success label is missing');
-
-// The actual closed-state and display-rounding behavior is exercised by reliability-regression.mjs.
+// The unrounded MBO threshold and finalized sales are tested in reliability-regression.mjs.
 if (!forecastProgress.includes("window.addEventListener('sf-vendor-close-change'")) fail('forecast cards must refresh immediately after vendor close changes');
-if (!radar.includes('showForecast=!a.allClosed')) fail('close-trend chart must suppress duplicate forecast marker after full close');
+if (!radar.includes('showForecast=!a.finalized')) fail('close-trend chart must suppress duplicate forecast marker after full close');
 if (!radar.includes('<polyline points=')) fail('month-close visualization must use a time-series trend line');
 if (!radar.includes('sf-radar-chart-stats')) fail('month-close visualization must expose compact current/MBO/average comparison stats');
 if (!radar.includes('마감 확정')) fail('month-close visualization must surface the finalized close state');

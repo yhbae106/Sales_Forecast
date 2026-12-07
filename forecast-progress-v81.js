@@ -1,10 +1,9 @@
 (()=>{'use strict';
-const $=s=>document.querySelector(s),N=v=>Number(v||0),W=v=>(N(v)/1e8).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:1}),P=v=>Number.isFinite(v)?(v*100).toFixed(1)+'%':'-';
+const $=s=>document.querySelector(s),N=v=>Number(v||0),W=v=>(N(v)/1e8).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:1}),P=v=>window.SFSalesPace.formatRate(v);
 const STORE='sales_forecast_v16',CLOSE_KEY='sales_forecast_vendor_closed_v66';
 const KEY=['백제약품영등포지점','백제약품(주)영남본부','대전백제약품','백제약품(주)원주지점','(주)인천약품','(주)복산나이스','유진약품(주)','아이팜코리아(주)'];
-const DEFAULT_S={'2026-04':['2026-04-21','2026-04-24'],'2026-05':['2026-05-20','2026-05-26'],'2026-06':['2026-06-19','2026-06-24'],'2026-07':['2026-07-22','2026-07-27'],'2026-08':['2026-08-20','2026-08-25']};
 let cache=null,cacheSig='',timer=null;
-function state(){try{const z=JSON.parse(localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}');return{mbo:z.mbo||{},sched:Object.assign({},DEFAULT_S,z.sched||{}),up:z.up||z.uploadRows||z.uploads||[]}}catch(e){return{mbo:{},sched:{...DEFAULT_S},up:window.__SF_SHARED_UPLOADS||[]}}}
+function state(){try{const z=JSON.parse(localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}');return{mbo:z.mbo||{},sched:window.sfForecastSchedule(z.sched),up:z.up||z.uploadRows||z.uploads||[]}}catch(e){return{mbo:{},sched:window.sfForecastSchedule(),up:window.__SF_SHARED_UPLOADS||[]}}}
 function closeState(){let local={};try{local=JSON.parse(localStorage.getItem(CLOSE_KEY)||'{}')}catch(e){}const shared=window.__SF_SHARED_CLOSED;return shared&&typeof shared==='object'?{...local,...shared}:local}
 function allClosed(m){const closed=new Set(closeState()[m]||[]);return KEY.every(v=>closed.has(v))}
 function build(){const z=state(),seed=window.SEED_DATA?.dailyRecords||[],up=z.up||[],sig=seed.length+'|'+up.length+'|'+(window.__SF_SHARED_LAST||'');if(cache&&sig===cacheSig)return{...cache,z};const rep=new Set(up.map(r=>r.d||r.date)),dailies={};for(const r of seed){const d=r.date;if(!d||rep.has(d))continue;(dailies[d.slice(0,7)]||(dailies[d.slice(0,7)]={}))[d]=((dailies[d.slice(0,7)]||{})[d]||0)+N(r.amount)}for(const r of up){const d=r.d||r.date;if(!d)continue;(dailies[d.slice(0,7)]||(dailies[d.slice(0,7)]={}))[d]=((dailies[d.slice(0,7)]||{})[d]||0)+N(r.a??r.amount)}const totals={};Object.entries(dailies).forEach(([m,o])=>totals[m]=Object.values(o).reduce((s,a)=>s+N(a),0));cache={dailies,totals,months:Object.keys(dailies).sort()};cacheSig=sig;return{...cache,z}}
@@ -18,7 +17,7 @@ function eq(m,ph,bnd){const b=biz(m),[a,c]=bnd;let i=ph[0]===0?Math.round(a*ph[1
 function progress(m,d,data){
  // Use the five latest finished months regardless of size; avoid a 230eok selection floor.
  const hist=data.months.filter(x=>x<m&&data.totals[x]>0).slice(-5);
- if(!hist.length)return 0;
+ if(!hist.length){window.__SF_PROGRESS_DETAIL={month:m,date:d,hist:[],vals:[],samples:[],p:0};return 0}
  const ph=phase(m,d,bounds(m,hist,data.z.sched)),vals=[],samples=[];
  hist.forEach(h=>{
   const f=data.totals[h],cut=eq(h,ph,bounds(h,hist,data.z.sched));
@@ -29,51 +28,42 @@ function progress(m,d,data){
  window.__SF_PROGRESS_DETAIL={month:m,date:d,hist:[...hist],vals:[...vals],samples,p};
  return p;
 }
-function prevMonth(m){const[y,mo]=String(m||'').split('-').map(Number),d=new Date(y,mo-2,1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`}function cardMap(){
+function cardMap(){
  const keyed={forecast:'예상 마감',forecastRate:'예상 MBO 달성률',paceTarget:'기준일 목표 누계',paceRate:'기준일 달성률'};
  const map={};document.querySelectorAll('#cards .card').forEach(card=>{
   const label=card.querySelector('.label')?.textContent?.trim();if(label)map[label]=card;
   const key=keyed[card.dataset?.kpiKey];if(key)map[key]=card;
  });return map;
-}function setCard(c,val,sub,cls){if(!c)return;const v=c.querySelector('.value'),s=c.querySelector('.sub');if(v){v.textContent=val;v.classList.remove('good','warn','bad','info');if(cls)v.classList.add(cls)}if(s&&sub!=null)s.textContent=sub}
+}function setCard(c,val,sub,cls){if(!c)return;const v=c.querySelector('.value'),s=c.querySelector('.sub')||c.querySelector('.sf-state-meta');if(v){v.textContent=val;v.classList.remove('good','warn','bad','info');if(cls)v.classList.add(cls)}if(s&&sub!=null)s.textContent=sub}
 function patch(){
  const m=$('#month')?.value||'',data=build(),o=data.dailies[m]||{},salesLast=latest(o),d=asOfDate(m,o);
  if(!m||!d)return;
  const stored=data.z.mbo?.[m],mboValue=stored==null?Number($('#mbo')?.value||0):Number(stored);
  const M=Math.max(0,Number.isFinite(mboValue)?mboValue:0)*1e8;
- const cur=data.totals[m]||0,p=progress(m,d,data);if(!(p>0))return;
+ const cur=data.totals[m]||0,p=progress(m,d,data);
  const closed=allClosed(m),detail=window.__SF_PROGRESS_DETAIL||{};
  const hist=detail.hist||data.months.filter(x=>x<m&&data.totals[x]>0).slice(-5);
  const recentHist=hist.slice(-3),recentAvg=recentHist.length?recentHist.reduce((s,h)=>s+N(data.totals[h]),0)/recentHist.length:0;
- const pm=prevMonth(m),pmMbo=N(data.z.mbo?.[pm])*1e8;
- const prevMonthClose=N(data.totals[pm]),prevCloseRatio=pmMbo>0?prevMonthClose/pmMbo:0;
  const b=biz(m),elapsedBiz=Math.max(1,b.filter(x=>x<=d).length);
- const adj=window.__sfBoundaryAdjust?.({
-  month:m,date:d,current:cur,mbo:M,recentAvg,rawProgress:p,
-  histProgress:detail.vals||[],historySamples:detail.samples||[],
-  elapsedBiz,totalBiz:b.length,prevCloseRatio,prevMonthClose,allClosed:closed
+ const adj=window.__sfBoundaryAdjust({
+  current:cur,mbo:M,recentAvg,rawProgress:p,histProgress:detail.vals||[],historySamples:detail.samples||[],
+  elapsedBiz,totalBiz:b.length,allClosed:closed,pastMonth:m<data.months.at(-1)
  });
- const goalProgress=adj?.progressForGoal||p,goal=M>0?M*goalProgress:0;
- const paceCurrent=adj?.effectiveCurrent??cur,fc=closed?cur:(adj?.forecast??cur/p);
- const gap=goal>0?Math.max(0,goal-paceCurrent):0,cm=cardMap();
- const boundary=!!adj&&(adj.early||adj.late);
+ const {goal,paceRate,progressForGoal,forecast,ruleApplied}=adj,cm=cardMap();
+ const final=adj.finalized;
  const forecastSub=closed?'전체 관리업체 마감완료 · 실제 누계'
-  :adj?.ruleApplied==='end-of-business-month'?'월 영업일 종료 · 반영된 실제 누계'
-  :adj?.ruleApplied==='actual-above-ceiling'?'300억 초과 실제 매출 · 확정 누계 우선'
-  :adj?.rolloverPotential>=.05e8?'300억 운영 상한 · 초과 예상 '+W(adj.rolloverPotential)+'억 익월 이월 가능(추정)'
-  :adj?.carryInPossible?'전월 300억 근접 · 월초 이월 유입 가능(추정)'
-  :'';
- const paceSub=boundary?'월경계 보정 순도 · 이월/선반영 영향 완화':'확정월 동일 수금 진행위치 기준';
+  :final?'마감 실적 · 실제 누계'
+  :M>0?'월 MBO × 기준일 달성률':'과거 확정월 실적 기준';
+ const paceSub=final?'마감 기준 · 월 MBO':adj.businessDayFallback?'경과 영업일 ÷ 전체 영업일':'확정월 동일 수금 진행위치 기준';
  if(goal>0){
   setCard(cm['기준일 목표 누계'],W(goal)+'억',paceSub,'info');
-  setCard(cm['기준일 달성률'],P(paceCurrent/goal),boundary?'보정 누계 ÷ 기준 목표':'실제 누계 ÷ 기준 목표',paceCurrent>=goal?'good':'bad');
-  setCard(cm['기준일 부족액'],W(gap)+'억',paceCurrent<goal?'추가 필요':'기준 이상',paceCurrent>=goal?'good':'bad');
+  setCard(cm['기준일 달성률'],P(paceRate),'실제 누계 ÷ 기준일 목표',cur>=goal?'good':'bad');
+  setCard(cm['기준일 부족액'],W(Math.max(0,goal-cur))+'억',cur<goal?'추가 필요':'기준 이상',cur>=goal?'good':'bad');
  }
- setCard(cm['예상 마감'],W(fc)+'억',forecastSub,M>0&&fc>=M?'good':'warn');
- if(M>0)setCard(cm['예상 MBO 달성률'],P(fc/M),closed?'실제 누계 ÷ MBO':'운영 보정 예상마감 ÷ MBO',fc>=M?'good':'warn');
- window.__SF_FORECAST_V81={month:m,date:d,salesLast,progress:p,goalProgress,goal,forecast:fc,
-  rawForecast:adj?.rawForecast??cur/p,effectiveCurrent:paceCurrent,allClosed:closed,
-  boundary:adj||null,rolloverPotential:adj?.rolloverPotential||0,ruleApplied:adj?.ruleApplied||'historical-only'};
+ setCard(cm['예상 마감'],window.SFSalesPace.formatAmount(forecast,M)+'억',forecastSub,M>0&&forecast>=M?'good':'warn');
+ if(M>0)setCard(cm['예상 MBO 달성률'],P(paceRate),final?'실제 누계 ÷ MBO':'예상 마감 ÷ MBO',forecast>=M?'good':'warn');
+ window.__SF_FORECAST_V81={month:m,date:d,salesLast,progress:p,goalProgress:progressForGoal,goal,paceRate,forecast,
+  rawForecast:adj.rawForecast,effectiveCurrent:cur,allClosed:closed,boundary:adj,ruleApplied};
 }
 function schedule(delay=60){clearTimeout(timer);timer=setTimeout(patch,delay)}
 document.addEventListener('change',e=>{if(e.target?.id==='month')schedule()});window.addEventListener('sf-settings-committed',()=>schedule(30));window.addEventListener('sf-vendor-close-change',()=>schedule(30));window.addEventListener('sf-data-refreshed',()=>{cache=null;cacheSig='';schedule(20)});window.addEventListener('sf-core-ready',()=>schedule(120));setTimeout(()=>schedule(0),900);
