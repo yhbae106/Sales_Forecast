@@ -197,7 +197,6 @@ const unified = read('unified-final-v73.js');
 if (!legacy.includes('if(window.__SF_UNIFIED_FINAL_ACTIVE)return')) fail('legacy product-group renderer is not gated by unified renderer');
 if (!upperHistory.includes('sf-vendor-scope-change')) fail('vendor scope handoff event is missing');
 if (upperHistory.includes('MutationObserver')) fail('stage-one vendor renderer must remain event-driven');
-if (!upperHistory.includes("let dataCache=null,dataSig=''")) fail('stage-one vendor renderer must cache monthly aggregates');
 if (upperHistory.includes('show=hist.slice(-5)')) fail('vendor history must not drop older confirmed months as new months arrive');
 if (!upperHistory.includes('show=hist;')) fail('vendor history must render the full confirmed-month range');
 if (!upperHistory.includes('--v39-min-width')) fail('vendor history must widen cleanly for horizontal scrolling');

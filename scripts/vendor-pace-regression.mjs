@@ -12,7 +12,8 @@ const document={querySelector:q=>q==='#month'?month:q==='#vendorTable'?table:nul
 const window={SEED_DATA:{dailyRecords:[...historic,...current],krHolidays2026:{'2026-11-06':'Test holiday'},customHolidaysByMonth:{}},
  SFDataReliability:{sourceAsOfDate:()=> '2026-11-09'},__sfSharedMeta:{sourceFiles:[{month:'2026-11',uploadDate:'2026-11-09'}]},
  addEventListener(){},dispatchEvent(){}};
-const localStorage={getItem:()=>null};
+let savedSales=null,storageReads=0;
+const localStorage={getItem:key=>{storageReads++;return key==='sales_forecast_v16'?savedSales:null}};
 const code=fs.readFileSync(new URL('../upper-history-v39.js',import.meta.url),'utf8').replace('setTimeout(render,650);','window.__testRenderVendor=renderVendor;window.__testSigned=signed;window.__testDeltaTone=deltaTone;');
 vm.runInNewContext(fs.readFileSync(new URL('../sales-pace.js',import.meta.url),'utf8'),{window});
 vm.runInNewContext(code,{document,window,localStorage,setTimeout(){},requestAnimationFrame:fn=>fn(),Date,Math,Number,String,JSON,Set,Map,Object,Array,Intl,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail}}});
@@ -61,4 +62,12 @@ assert.equal(window.__testDeltaTone(-0.01e8),'v39-rate-neutral','rounded-zero di
 const total=metrics('','2026-11',hist,hist,ctx),subtotal=metrics('백제약품 전체 합계','2026-11',hist,hist,ctx);
 assert.equal(total.now,62e8);assert.equal(subtotal.now,60e8);
 assert.equal(total.expected,subtotal.expected,'outside vendor with no historic sales must not distort historical expectation');
+const savedAmount=a=>JSON.stringify({up:[{d:'2026-11-04',v:BK,a}]});
+savedSales=savedAmount(5e8);
+storageReads=0;
+window.__testRenderVendor();
+assert.equal(storageReads,1,'read the sales state once for the whole vendor table');
+assert.equal(metrics(BK,'2026-11',hist,hist).now,40e8,'uploaded dates replace seed rows');
+savedSales=savedAmount(6e8);
+assert.equal(metrics(BK,'2026-11',hist,hist).now,41e8,'a same-size correction must invalidate the monthly totals');
 console.log('VENDOR PACE PASS: cutoff, holidays, same-stage baseline, signs, zero history, totals, UI');
