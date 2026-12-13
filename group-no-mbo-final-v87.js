@@ -27,6 +27,14 @@ function render(){
  const box=table.closest('.table');if(box&&table.dataset.historyViewMonth!==month){table.dataset.historyViewMonth=month;requestAnimationFrame(()=>{box.scrollLeft=box.scrollWidth})}
  table.dataset.noMboFinal='90';return true
 }
-function settle(){[40,140,320,700].forEach(ms=>setTimeout(()=>{const input=$('#groupMbo');if(input&&String(input.value??'').trim()==='')render()},ms))}
-document.addEventListener('change',e=>{if(['groupTarget','month'].includes(e.target?.id))settle()},true);document.addEventListener('input',e=>{if(e.target?.id==='groupMbo'&&String(e.target.value??'').trim()==='')settle()},true);window.addEventListener('sf-core-ready',settle);window.addEventListener('sf-v61-ready',settle);window.addEventListener('sf-master-mode-change',settle);window.addEventListener('sf-data-refreshed',()=>{cache=null;cacheKey='';settle()});let tries=0;const ready=setInterval(()=>{tries++;const s=$('#groupTarget');if(s&&s.options.length>1){clearInterval(ready);settle()}else if(tries>24)clearInterval(ready)},250);window.__sfRenderGroupWithoutMbo=render;window.__SF_NO_MBO_FINAL_V88=true;
+// Integrated screens handle selection, upload and month changes in the unified renderer.
+let timer;
+function settle(){clearTimeout(timer);timer=setTimeout(render,0)}
+document.addEventListener('input',e=>{if(e.target?.id==='groupMbo'&&e.target.value.trim()==='')settle()});
+if(!window.__sfBundledScripts){
+ document.addEventListener('change',e=>{if(['groupTarget','month'].includes(e.target?.id))settle()});
+ window.addEventListener('sf-data-refreshed',()=>{cache=null;cacheKey='';settle()});
+ settle();
+}
+window.__sfRenderGroupWithoutMbo=render;window.__SF_NO_MBO_FINAL_V88=true;
 })();

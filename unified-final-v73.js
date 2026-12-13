@@ -1,5 +1,5 @@
 (()=>{'use strict';
-const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],N=v=>Number(v||0),W=v=>(N(v)/1e8).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:1}),X=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],N=v=>Number(v||0),W=v=>window.SFSalesPace.decimal(N(v)/1e8),X=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const STORE='sales_forecast_v16',CLOSE_KEY='sales_forecast_vendor_closed_v66',KEY=['백제약품영등포지점','백제약품(주)영남본부','대전백제약품','백제약품(주)원주지점','(주)인천약품','(주)복산나이스','유진약품(주)','아이팜코리아(주)'];
 const EMPTY_ROWS=[];
 let upperVendor='',gSort='avg',gDir='desc',cSort='avg',cDir='desc',mSort='avg',mDir='desc',busy=false,inputTm;
@@ -41,6 +41,7 @@ function restoreProductSelection(origin=''){
 }
 
 function state(){
+ if(localStorage.salesSnapshot)return localStorage.salesSnapshot();
  try{
   const raw=localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}';
   if(raw!==stateSource){stateSource=raw;stateCache={};stateCache=JSON.parse(raw)||{}}
@@ -94,9 +95,21 @@ function sumRows(rows,key,cut){
  return{totals,aligned};
 }
 function style(){if($('#unifiedFinalV73Style'))return;const s=document.createElement('style');s.id='unifiedFinalV73Style';s.textContent=`#groupTable th[data-v61],#v51CompareTable th[data-v61],#groupTargetTable th[data-v61]{cursor:pointer;user-select:none}#groupTable th[data-v61]:hover,#v51CompareTable th[data-v61]:hover,#groupTargetTable th[data-v61]:hover{color:#4fd1c5!important;background:#173752!important}.v61-active{color:#4fd1c5!important;background:#173752!important}.v61-pos{color:#59d98e!important}.v61-neg{color:#ff7285!important}.v61-neutral{color:#94A3B8!important}.v61-benchmark{color:#C2DAE7!important;font-weight:800!important}#groupTable td.v61-pos,#groupTargetTable td.v61-pos,#v51CompareTable td.v61-pos{color:#59d98e!important}#groupTable td.v61-neg,#groupTargetTable td.v61-neg,#v51CompareTable td.v61-neg{color:#ff7285!important}#groupTable td.v61-neutral,#groupTargetTable td.v61-neutral,#v51CompareTable td.v61-neutral{color:#94A3B8!important}.v61-current{background:linear-gradient(180deg,rgba(34,211,238,.13),rgba(20,184,166,.09))!important;color:#D5FFF8!important;border-left:2px solid rgba(34,211,238,.68)!important;border-right:2px solid rgba(34,211,238,.68)!important;font-weight:950!important;text-shadow:0 1px 0 #06131f,0 0 9px rgba(45,212,191,.18)!important}.v61-current-head{background:linear-gradient(180deg,#15364d,#123047)!important;color:#DDFBFF!important;border-left:2px solid rgba(34,211,238,.82)!important;border-right:2px solid rgba(34,211,238,.82)!important;border-top:2px solid rgba(34,211,238,.82)!important;font-weight:950!important}.v61-target{color:#66a7ff!important;font-weight:800}.v61-need{color:#ffb454!important;font-weight:800}.v61-context{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 11px;padding:8px 11px;border:1px solid #4fd1c5;border-radius:10px;background:rgba(79,209,197,.08);font-size:11px;color:#cfe9ec}.v61-context strong{color:#fff;background:rgba(79,209,197,.14);border:1px solid rgba(79,209,197,.45);border-radius:999px;padding:3px 9px}.v61-context .arr{color:#4fd1c5;font-weight:900}.v61-mbo-summary{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0}.v61-mbo-summary .label{font-size:10px;color:#91a9c1;font-weight:800}.v61-chip{font-size:10px;padding:4px 8px;border:1px solid #315a75;border-radius:999px;background:#0d2b42;color:#d7edf5}.v61-chip b{color:#4fd1c5}.v73-closed td{opacity:.62;background:rgba(120,135,150,.05)!important}.v73-closed td:first-child,.v73-closed td.v61-current{opacity:1}.v73-badge{display:inline-block;margin-left:6px;padding:2px 6px;border-radius:999px;border:1px solid #738397;background:rgba(115,131,151,.16);color:#c7d2df;font-size:9px;font-weight:900;white-space:nowrap}.v52-group-banner,.v54-context,.v58-context{display:none!important}.sf-ratebar{position:relative;display:inline-flex;justify-content:flex-end;align-items:center;min-width:78px;height:20px;padding:0 6px;border-radius:6px;overflow:hidden;background:rgba(148,163,184,.08)}.sf-ratebar i{position:absolute;inset:0 auto 0 0;width:var(--rate);background:currentColor;opacity:.16}.sf-ratebar b{position:relative;z-index:1;font-size:10px}.sf-product-drill{font:inherit;font-weight:750;color:inherit;text-align:left;border:0;background:none;padding:0;cursor:pointer}.sf-product-drill:focus-visible{outline:2px solid #4fd1c5;outline-offset:4px;border-radius:3px}#groupTable .sf-selected-product td{background:#163d50!important}#groupTable .sf-selected-product .sf-product-drill{color:#9df4e7}.sf-sku-clear{margin-left:auto;padding:5px 9px;border:1px solid #426a80;border-radius:7px;background:#16364b;color:#d3f3f0;font:inherit;cursor:pointer}.sf-sku-clear:focus-visible{outline:2px solid #4fd1c5}.sku-v115-summary .sf-sku-scope{flex-basis:100%;display:flex;align-items:center;flex-wrap:wrap;gap:10px;border-bottom:1px solid #29475a;padding-bottom:8px}.sku-v115-summary .sf-sku-scope strong{margin-left:4px}.sf-sku-linked{color:#9df4e7;font-size:10px}`;document.head.appendChild(s)}
-function fitHistory(t,count){if(!t)return;t.style.minWidth=Math.max(1180,700+count*88)+'px';const box=t.closest('.table'),m=cur();if(box&&t.dataset.historyViewMonth!==m){t.dataset.historyViewMonth=m;requestAnimationFrame(()=>{box.scrollLeft=box.scrollWidth})}}
-function th(k,l,sk,sd){return`<th data-v61="${X(k)}" class="${sk===k?'v61-active':''}">${l} ${sk===k?(sd==='asc'?'▲':'▼'):'↕'}</th>`}
-function currentTh(k,l,sk,sd){return`<th data-v61="${X(k)}" class="v61-current-head ${sk===k?'v61-active':''}">${l} ${sk===k?(sd==='asc'?'▲':'▼'):'↕'}</th>`}
+function fitHistory(t,count){if(!t)return;t.style.minWidth=Math.max(1180,700+count*88)+'px';const box=t.closest('.table'),m=cur();if(box&&t.dataset.historyViewMonth!==m){t.dataset.historyViewMonth=m;window.SFSalesPace.showRecent(box)}}
+function sortAttrs(k,sk,sd){
+ return 'tabindex="0" aria-sort="'+(k===sk?(sd==='asc'?'ascending':'descending'):'none')+'"';
+}
+document.addEventListener('keydown',e=>{
+ if(!['Enter',' '].includes(e.key))return;
+ const header=e.target.closest('th[data-v61]');if(!header)return;
+ e.preventDefault();
+ const table=header.closest('table'),key=header.dataset.v61;
+ header.click();
+ const next=[...table.querySelectorAll('th[data-v61]')].find(h=>h.dataset.v61===key);
+ next?.focus({preventScroll:true});
+});
+function th(k,l,sk,sd){return`<th ${sortAttrs(k,sk,sd)} data-v61="${X(k)}" class="${sk===k?'v61-active':''}">${l} ${sk===k?(sd==='asc'?'▲':'▼'):'↕'}</th>`}
+function currentTh(k,l,sk,sd){return`<th ${sortAttrs(k,sk,sd)} data-v61="${X(k)}" class="v61-current-head ${sk===k?'v61-active':''}">${l} ${sk===k?(sd==='asc'?'▲':'▼'):'↕'}</th>`}
 function sortRows(rows,k,d){const val=(r,key)=>key==='name'?r.name:key.startsWith('m:')?N(r.months[key.slice(2)]):N(r[key]);rows.sort((a,b)=>k==='name'?(d==='asc'?1:-1)*String(a.name).localeCompare(String(b.name),'ko'):(d==='asc'?1:-1)*(val(a,k)-val(b,k)));return rows}
 function paceFor(hist){const fn=window.__sfVendorPaceContext;if(typeof fn!=='function')return null;const p=fn(cur(),hist);return p?.available&&p.month===cur()?p:null}
 const eok1=v=>Math.sign(v)*Math.round(Math.abs(v)/1e7)/10,dFmt=v=>v==null?'—':eok1(v)===0?'0.0':(eok1(v)>0?'+':'')+W(v),dTone=v=>v==null||eok1(v)===0?'v61-neutral':eok1(v)>0?'v61-pos':'v61-neg',nFmt=v=>v==null?'—':W(v);
@@ -262,7 +275,7 @@ function matrixOrder(a,b,key,dir){
  const num=r=>key.startsWith('m:')?N(r.months[key.slice(2)]):N(r[key]);
  return sign*(num(a)-num(b))||String(a.name).localeCompare(String(b.name),'ko');
 }
-const matrixW=v=>{const n=Math.round(N(v)/1e6)/100;return(Object.is(n,-0)?0:n).toLocaleString('ko-KR',{minimumFractionDigits:2,maximumFractionDigits:2})};
+const matrixW=v=>{const n=Math.round(N(v)/1e6)/100;return window.SFSalesPace.decimal(Object.is(n,-0)?0:n,2)};
 const matrixExcel=v=>Number((N(v)/1e8).toFixed(4));
 function matrixStyle(){
  if($('#skuVendorMatrixStyleV115'))return;
@@ -342,7 +355,7 @@ const families=groupSkuPacks(ordered,show).sort((a,b)=>matrixOrder(a.subtotal,b.
  t.innerHTML=head+'<tbody>'+rows.join('')+'</tbody>';
  t.style.minWidth=Math.max(singleVendor?1180:1400,(singleVendor?810:1040)+show.length*96)+'px';
  const signature=[cur(),group,vendor].join('|'),scroller=t.closest('.table');
- if(scroller&&t.dataset.skuV115Signature!==signature)scroller.scrollLeft=scroller.scrollWidth;
+ if(scroller&&t.dataset.skuV115Signature!==signature)window.SFSalesPace.showRecent(scroller);
  t.dataset.skuV115Signature=signature;
  const summary=skuSummary(t);
  if(summary){summary.hidden=false;summary.innerHTML=skuScope(group,vendor)+
@@ -360,16 +373,55 @@ function skuScope(group,vendor){
  return `<div class="sf-sku-scope"><span>제품군<strong>${X(group||'전체 제품군')}</strong></span><span>업체<strong>${X(vendor||'전체 업체')}</strong></span><span>조회월<strong>${X(cur().replace('-','.'))}</strong></span><span class="sf-sku-linked">상·하단 제품군 연동</span>${group?'<button type="button" class="sf-sku-clear" data-sf-clear-product>전체 제품군 보기</button>':''}</div>`;
 }
 
+const pageSize=40;
+let skuPage=0,skuSearch='',skuScopeKey='',allSkuCache=null;
+function skuControls(table,enabled){
+ const panel=table.closest('section.panel');
+ if(!panel?.querySelector)return;
+ let tools=panel.querySelector('#sfSkuFilters');
+ if(!tools&&panel.insertAdjacentHTML){
+  tools=document.createElement('div');tools.id='sfSkuFilters';tools.className='sf-group-filter';
+  tools.innerHTML='<label for="sfSkuSearch">품목 찾기 <input type="search" id="sfSkuSearch" placeholder="제품명 또는 함량" aria-controls="v51CompareTable" autocomplete="off"></label><button type="button" data-page="-1" aria-label="이전 SKU 페이지">‹ 이전</button><span id="sfSkuPage" role="status"></span><button type="button" data-page="1" aria-label="다음 SKU 페이지">다음 ›</button>';
+  table.closest('.table').insertAdjacentElement('beforebegin',tools);
+  tools.querySelector('input').oninput=e=>{skuSearch=e.target.value;skuPage=0;renderSku()};
+  for(const button of tools.querySelectorAll('button'))button.onclick=()=>{skuPage+=Number(button.dataset.page);renderSku();table.closest('.table').scrollTop=0};
+ }
+ if(tools)tools.hidden=!enabled;
+ return tools;
+}
 function renderSku(index=salesIndex()){
  const t=$('#v51CompareTable');if(!t||!cur())return;
  const vendor=$('#v51Vendor')?.value||'',group=$('#v51Group')?.value||'';
- if(group){renderSkuMatrix(t,vendor,group,index);return}
+ const tools=skuControls(t,!group);
+ const scopeKey=[cur(),group,vendor,cSort,cDir].join('|');
+ if(skuScopeKey!==scopeKey){skuPage=0;skuScopeKey=scopeKey}
+ if(group){skuSearch='';if(tools)tools.querySelector('input').value='';renderSkuMatrix(t,vendor,group,index);return}
  window.__SF_SKU_VENDOR_EXPORT=null;t.classList.remove('sku-v115-matrix','sku-v115-single');
- const r=metrics('m',vendor,group,index),mm=String(Number(cur().slice(5,7)))+'월 누계';
- sortRows(r.rows,cSort,cDir);
+ const mm=String(Number(cur().slice(5,7)))+'월 누계';
+ if(allSkuCache?.index!==index||allSkuCache?.key!==scopeKey){
+  const data=metrics('m',vendor,group,index);
+  sortRows(data.rows,cSort,cDir);
+  allSkuCache={index,key:scopeKey,data};
+ }
+ const r=allSkuCache.data,normalize=s=>s.normalize('NFKC').replace(/\s+/g,'').toLowerCase();
+ const query=normalize(skuSearch),matched=query?r.rows.filter(row=>normalize(row.name).includes(query)):r.rows;
+ const pages=Math.max(1,Math.ceil(matched.length/pageSize));
+ skuPage=Math.max(0,Math.min(pages-1,skuPage));
+ const start=skuPage*pageSize,visible=matched.slice(start,start+pageSize);
+ if(tools){
+  tools.querySelector('[data-page="-1"]').disabled=skuPage===0;
+  tools.querySelector('[data-page="1"]').disabled=skuPage===pages-1;
+  tools.querySelector('#sfSkuPage').textContent=(skuPage+1)+' / '+pages;
+ }
  const summary=skuSummary(t);
- if(summary){summary.hidden=false;summary.innerHTML=skuScope('',vendor)+`<span>전체 SKU<strong>${r.rows.length}종</strong></span><span>표시 SKU<strong>${Math.min(r.rows.length,180)}종</strong></span><small>${r.rows.length>180?'현재 정렬 기준 상위 180종을 표시합니다. ':''}과거 월 전체 실적 → 현재 누계 → 동일 수금 진행위치 비교 순입니다. 단위: 억 원.</small>`}
- const cols=7+r.show.length,body=r.rows.length?r.rows.slice(0,180).map(x=>`<tr><td>${X(x.name)}</td>${r.show.map(m=>`<td>${W(x.months[m])}</td>`).join('')}<td>${W(x.avg)}</td><td class="v61-current">${W(x.now)}</td><td class="v61-benchmark">${nFmt(x.expected)}</td><td class="${dTone(x.prevDiff)}">${dFmt(x.prevDiff)}</td><td class="${dTone(x.avgDiff)}">${dFmt(x.avgDiff)}</td>${window.SFSalesPace.cell(x.rate,'group')}</tr>`).join(''):`<tr><td colspan="${cols}">선택 조건에 조회 가능한 SKU가 없습니다.</td></tr>`;
+ if(summary){summary.hidden=false;summary.innerHTML=skuScope('',vendor)+`<span>전체 SKU<strong>${r.rows.length}종</strong></span><span>검색 결과<strong>${matched.length}종</strong></span><span>표시 SKU<strong>${visible.length?(start+1)+'–'+(start+visible.length):'0'}종</strong></span><small>Excel에는 검색된 모든 페이지가 포함됩니다. 금액 단위는 억 원입니다.</small>`}
+ // Export every result in sort order, independent of the current page.
+ const heads=['SKU / 상세 제품명',...r.show.map(m=>m.slice(2).replace('-','.')),'확정월 평균',mm,'기준일 기대 누계','전월 동일시점 대비 증감','확정월 동일시점 대비 증감','기준일 대비 매출률 (%)'];
+ const asAmount=n=>n==null?null:n/1e8;
+ window.__SF_SKU_VENDOR_EXPORT={month:cur(),group,vendor,count:matched.length,rows:[heads,...matched.map(x=>[
+  x.name,...r.show.map(m=>asAmount(x.months[m])),...[x.avg,x.now,x.expected,x.prevDiff,x.avgDiff].map(asAmount),x.rate==null?null:x.rate*100
+ ])]};
+ const cols=7+r.show.length,body=visible.length?visible.map(x=>`<tr><td>${X(x.name)}</td>${r.show.map(m=>`<td>${W(x.months[m])}</td>`).join('')}<td>${W(x.avg)}</td><td class="v61-current">${W(x.now)}</td><td class="v61-benchmark">${nFmt(x.expected)}</td><td class="${dTone(x.prevDiff)}">${dFmt(x.prevDiff)}</td><td class="${dTone(x.avgDiff)}">${dFmt(x.avgDiff)}</td>${window.SFSalesPace.cell(x.rate,'group')}</tr>`).join(''):`<tr><td colspan="${cols}">선택 조건에 조회 가능한 SKU가 없습니다.</td></tr>`;
  t.innerHTML=`<thead><tr>${th('name','SKU / 상세 제품명',cSort,cDir)}${r.show.map(m=>th('m:'+m,m.slice(2).replace('-','.'),cSort,cDir)).join('')}${th('avg','확정월 평균',cSort,cDir)}${currentTh('now',mm,cSort,cDir)}${th('expected','기준일 기대 누계',cSort,cDir)}${th('prevDiff','전월 동일시점 대비 증감',cSort,cDir)}${th('avgDiff','확정월 동일시점 대비 증감',cSort,cDir)}${th('rate','기준일 대비 매출률',cSort,cDir)}</tr></thead><tbody>${body}</tbody>`;
  fitHistory(t,r.show.length)
 }
@@ -408,12 +460,11 @@ function renderMbo(index,z=state()){
  KEY.forEach(k=>avg[k]=hist.length?hist.reduce((s,m)=>s+N(maps[m][k]),0)/hist.length:0);
  const outsideMapValue=mp=>Object.keys(mp||{}).filter(k=>!KEY.includes(k)).reduce((s,k)=>s+N(mp[k]),0);
  const outsideMo=Object.fromEntries(show.map(m=>[m,outsideMapValue(maps[m])]));
- const outsideAvg=hist.length?hist.reduce((s,m)=>s+outsideMo[m],0)/hist.length:0,outsideNow=outsideMapValue(now),outsidePrev=outsideMo[last]||0,curTotal=KEY.reduce((s,k)=>s+N(now[k]),0)+outsideNow,totalNeed=target==null?0:Math.max(0,target-curTotal),closed=closedSet(),open=KEY.filter(k=>!closed.has(k)),openAvg=open.reduce((s,k)=>s+N(avg[k]),0);
- let remain=totalNeed;const alloc={};
- open.forEach((k,i)=>{const weight=openAvg?N(avg[k])/openAvg:1/Math.max(1,open.length);const add=i===open.length-1?remain:Math.round(totalNeed*weight);alloc[k]=add;if(i!==open.length-1)remain-=add});
+ const outsideAvg=hist.length?hist.reduce((s,m)=>s+outsideMo[m],0)/hist.length:0,outsideNow=outsideMapValue(now),outsidePrev=outsideMo[last]||0,curTotal=KEY.reduce((s,k)=>s+N(now[k]),0)+outsideNow,totalNeed=target==null?0:Math.max(0,target-curTotal),closed=closedSet(),open=KEY.filter(k=>!closed.has(k));
+ const alloc=window.SFSalesPace.allocateWon(totalNeed,open,avg);
  let rows=KEY.map(k=>{const mo=Object.fromEntries(show.map(m=>[m,N(maps[m]?.[k])])),current=N(now[k]),prev=N(maps[last]?.[k]),isClosed=closed.has(k),add=isClosed?0:N(alloc[k]),expected=pace?hist.reduce((s,m)=>s+N(stageMaps[m]?.[k]),0)/hist.length:null,prevStage=pace?N(stageMaps[last]?.[k]):null;return{name:k,months:mo,avg:N(avg[k]),now:current,prev,expected,prevDiff:prevStage==null?null:current-prevStage,avgDiff:expected==null?null:current-expected,rate:expected>0?current/expected:null,forecast:view?(projected?.vendors.get(k)||0):null,target:current+add,need:add,closed:isClosed}});
  sortRows(rows,mSort,mDir);
- const current=$('#groupCurrent'),rate=$('#groupRate'),need=$('#groupNeed');if(current)current.textContent=W(curTotal)+'억';if(rate)rate.textContent=target==null?'목표 미입력':target?`${(curTotal/target*100).toFixed(1)}%`:'-';if(need)need.textContent=target==null?'—':W(totalNeed)+'억';
+ const current=$('#groupCurrent'),rate=$('#groupRate'),need=$('#groupNeed');if(current)current.textContent=W(curTotal)+'억';if(rate)rate.textContent=target==null?'목표 미입력':target?window.SFSalesPace.formatRate(curTotal/target):'-';if(need)need.textContent=target==null?'—':W(totalNeed)+'억';
  if(target==null){for(const el of [rate,need]){if(!el)continue;el.classList.remove('good','warn','bad','info','sf-tone-positive','sf-tone-caution','sf-tone-warning','sf-tone-negative','sf-tone-info');el.classList.add('sf-tone-neutral')}}
  const missingTarget='<td class="sf-tone-neutral" title="제품군 목표 입력 후 계산">—</td>';
  const outsideExpected=pace?hist.reduce((s,m)=>s+outsideMapValue(stageMaps[m]),0)/hist.length:null,outsidePrevStage=pace?outsideMapValue(stageMaps[last]):null;
@@ -425,15 +476,40 @@ function renderMbo(index,z=state()){
  fitHistory(t,show.length)
 }
 window.sfRenderGroupSimulation=renderMbo;
-window.addEventListener('sf-forecast-updated',()=>{const index=salesIndex();renderGroup(index);renderMbo(index)});
+// A month, schedule or upload may emit several events before the next paint.
+let pendingFrame=false;
+function queueView(){
+ if(pendingFrame)return;
+ pendingFrame=true;
+ requestAnimationFrame(()=>{pendingFrame=false;run()});
+}
+window.addEventListener('sf-forecast-updated',()=>{allSkuCache=null;queueView()});
 function context(){const sec=$('#groupTable')?.closest('section.panel');if(!sec)return;sec.querySelectorAll('.v52-group-banner,.v54-context,.v58-context,.v61-context').forEach((x,i)=>{if(i||!x.classList.contains('v61-context'))x.remove()});let b=sec.querySelector('.v61-context');if(!b){b=document.createElement('div');b.className='v61-context';sec.querySelector('.head')?.insertAdjacentElement('afterend',b)}const name=upperVendor||sec.querySelector('.scope-badge strong')?.textContent?.trim()||'전체 업체';b.innerHTML=`<span>선택 업체</span><strong>${X(name)}</strong><span class="arr">→</span><span>제품군 월별 현황</span>`}
-function run(){if(busy)return;busy=true;try{if(!productSelectionReady)restoreProductSelection('init');const z=state(),index=salesIndex(z);style();renderGroup(index);renderSku(index);renderMboSummary(z);renderMbo(index,z);context()}finally{busy=false}}
-document.addEventListener('click',e=>{const clear=e.target.closest('[data-sf-clear-product]');if(clear){e.preventDefault();syncProductSelection('','clear');setTimeout(run,20);return}const b=e.target.closest('#v51CompareTable [data-sku-v115-fold]');if(b){e.preventDefault();e.stopPropagation();const t=$('#v51CompareTable'),id=b.dataset.skuV115Fold,collapsed=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',String(!collapsed));b.textContent=collapsed?'▸':'▾';const folds=new Map([...t.querySelectorAll('[data-sku-v115-fold]')].map(x=>[x.dataset.skuV115Fold,x.getAttribute('aria-expanded')==='true']));t.querySelectorAll('tr[data-sku-v121-ancestors]').forEach(x=>{x.hidden=x.dataset.skuV121Ancestors.split(' ').some(parent=>!folds.get(parent))});return}const gh=e.target.closest('#groupTable th[data-v61]');if(gh){e.preventDefault();e.stopPropagation();const k=gh.dataset.v61;if(gSort===k)gDir=gDir==='asc'?'desc':'asc';else{gSort=k;gDir=k==='name'?'asc':'desc'}renderGroup();return}const sh=e.target.closest('#v51CompareTable th[data-v61]');if(sh){const k=sh.dataset.v61;if(cSort===k)cDir=cDir==='asc'?'desc':'asc';else{cSort=k;cDir=k==='name'?'asc':'desc'}renderSku();return}const mh=e.target.closest('#groupTargetTable th[data-v61]');if(mh){const k=mh.dataset.v61;if(mSort===k)mDir=mDir==='asc'?'desc':'asc';else{mSort=k;mDir=k==='name'?'asc':'desc'}renderMbo();return}const vr=e.target.closest('#vendorTable tr');if(vr){const reset=vr.matches('[data-v39-reset],.v39-overview,.overview-row')||e.target.closest('.overview-cta');upperVendor=reset?'':(vr.dataset.v39||vr.dataset.v||vr.cells?.[1]?.innerText?.trim()||'');setTimeout(()=>{renderGroup();context()},20)}const gr=e.target.closest('#groupTable [data-v61-group]');if(gr){window.__sfPopulateSkuGroups?.();syncProductSelection(gr.dataset.v61Group||'','row');setTimeout(run,20)}},true);
+let pendingTables=false;
+function finishTables(){
+ if(!pendingTables||busy)return;
+ busy=true;pendingTables=false;
+ try{
+  const z=state(),index=salesIndex(z);
+  renderGroup(index);renderSku(index);renderMboSummary(z);renderMbo(index,z);context();
+  window.dispatchEvent(new Event('sf-tables-ready'));
+ }finally{busy=false}
+}
+window.sfPrepareSection=key=>{if(['group','mbo','sku'].includes(key))finishTables()};
+function run(){
+ if(!productSelectionReady)restoreProductSelection('init');
+ style();pendingTables=true;
+ const first=!$('#groupTable')?.tHead;
+ if(first&&typeof requestIdleCallback==='function'){
+  requestIdleCallback(finishTables,{timeout:240});
+ }else finishTables();
+}
+document.addEventListener('click',e=>{const clear=e.target.closest('[data-sf-clear-product]');if(clear){e.preventDefault();syncProductSelection('','clear');queueView();return}const b=e.target.closest('#v51CompareTable [data-sku-v115-fold]');if(b){e.preventDefault();e.stopPropagation();const t=$('#v51CompareTable'),id=b.dataset.skuV115Fold,collapsed=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',String(!collapsed));b.textContent=collapsed?'▸':'▾';const folds=new Map([...t.querySelectorAll('[data-sku-v115-fold]')].map(x=>[x.dataset.skuV115Fold,x.getAttribute('aria-expanded')==='true']));t.querySelectorAll('tr[data-sku-v121-ancestors]').forEach(x=>{x.hidden=x.dataset.skuV121Ancestors.split(' ').some(parent=>!folds.get(parent))});return}const gh=e.target.closest('#groupTable th[data-v61]');if(gh){e.preventDefault();e.stopPropagation();const k=gh.dataset.v61;if(gSort===k)gDir=gDir==='asc'?'desc':'asc';else{gSort=k;gDir=k==='name'?'asc':'desc'}renderGroup();return}const sh=e.target.closest('#v51CompareTable th[data-v61]');if(sh){const k=sh.dataset.v61;if(cSort===k)cDir=cDir==='asc'?'desc':'asc';else{cSort=k;cDir=k==='name'?'asc':'desc'}renderSku();return}const mh=e.target.closest('#groupTargetTable th[data-v61]');if(mh){const k=mh.dataset.v61;if(mSort===k)mDir=mDir==='asc'?'desc':'asc';else{mSort=k;mDir=k==='name'?'asc':'desc'}renderMbo();return}const gr=e.target.closest('#groupTable [data-v61-group]');if(gr){syncProductSelection(gr.dataset.v61Group||'','row');queueView()}},true);
 document.addEventListener('input',e=>{if(e.target?.id==='groupMbo'){clearTimeout(inputTm);inputTm=setTimeout(saveMbo,220)}},true);
-document.addEventListener('change',e=>{const id=e.target?.id;if(id==='month'){clearTimeout(inputTm);setTimeout(()=>{restoreProductSelection('month');run()},20)}else if(id==='groupTarget'||id==='v51Group'){if(syncingProductSelection)return;syncProductSelection(e.target.value,id);setTimeout(run,20)}else if(id==='v51Vendor'){setTimeout(run,20)}},true);
+document.addEventListener('change',e=>{const id=e.target?.id;if(id==='month'){clearTimeout(inputTm);restoreProductSelection('month');queueView()}else if(id==='groupTarget'||id==='v51Group'){if(syncingProductSelection)return;syncProductSelection(e.target.value,id);queueView()}else if(id==='v51Vendor'){queueView()}},true);
 document.addEventListener('blur',e=>{if(e.target?.id==='groupMbo'){let v=String(e.target.value||'').trim().replace(',','.');if(/^\d+\.$/.test(v))e.target.value=v.slice(0,-1);saveMbo()}},true);
-window.addEventListener('sf-vendor-close-change',()=>setTimeout(renderMbo,20));window.addEventListener('sf-data-refreshed',()=>{indexCache=null;setTimeout(()=>{restoreProductSelection('refresh');run()},20)});
-window.addEventListener('sf-vendor-scope-change',e=>{upperVendor=e.detail?.vendor||'';window.__SF_UPPER_VENDOR=upperVendor;syncSkuVendor(upperVendor);setTimeout(()=>{const index=salesIndex();renderGroup(index);context();renderSku(index)},30)});
-window.addEventListener('sf-detail-shell-ready',()=>{restoreProductSelection();syncSkuVendor($('#v51Vendor')?.value||'');setTimeout(run,20)});
-setTimeout(run,80);setTimeout(run,500);window.__SF_V61_READY=true;window.__SF_V73_READY=true;window.dispatchEvent(new Event('sf-v61-ready'));
+window.addEventListener('sf-vendor-close-change',queueView);window.addEventListener('sf-data-refreshed',()=>{indexCache=null;restoreProductSelection('refresh');queueView()});
+window.addEventListener('sf-vendor-scope-change',e=>{upperVendor=e.detail?.vendor||'';window.__SF_UPPER_VENDOR=upperVendor;syncSkuVendor(upperVendor);queueView()});
+window.addEventListener('sf-detail-shell-ready',()=>{restoreProductSelection();syncSkuVendor($('#v51Vendor')?.value||'');queueView()});
+queueView();window.__SF_V61_READY=true;window.__SF_V73_READY=true;window.dispatchEvent(new Event('sf-v61-ready'));
 })();

@@ -14,7 +14,7 @@ const window={SEED_DATA:{dailyRecords:[...historic,...current],krHolidays2026:{'
  addEventListener(){},dispatchEvent(){}};
 let savedSales=null,storageReads=0;
 const localStorage={getItem:key=>{storageReads++;return key==='sales_forecast_v16'?savedSales:null}};
-const code=fs.readFileSync(new URL('../upper-history-v39.js',import.meta.url),'utf8').replace('setTimeout(render,650);','window.__testRenderVendor=renderVendor;window.__testSigned=signed;window.__testDeltaTone=deltaTone;');
+const code=fs.readFileSync(new URL('../upper-history-v39.js',import.meta.url),'utf8').replace('window.__sfVendorPaceContext=paceContext;','window.__sfVendorPaceContext=paceContext;window.__testRenderVendor=renderVendor;window.__testSigned=signed;window.__testDeltaTone=deltaTone;');
 vm.runInNewContext(fs.readFileSync(new URL('../sales-pace.js',import.meta.url),'utf8'),{window});
 vm.runInNewContext(code,{document,window,localStorage,setTimeout(){},requestAnimationFrame:fn=>fn(),Date,Math,Number,String,JSON,Set,Map,Object,Array,Intl,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail}}});
 const hist=['2026-10'],ctx=window.__sfVendorPaceContext('2026-11',hist),metrics=window.__sfVendorPaceMetrics;

@@ -87,4 +87,13 @@ test('unknown targets remain pending instead of claiming that the goal is met',(
   assert.equal(f.value('mboGap'),'계산 대기');assert.equal(f.value('paceGap'),'계산 대기');
   assert.doesNotMatch(f.card('mboGap').querySelector('.sub').textContent,/이상 달성/);assert.doesNotMatch(f.card('paceGap').querySelector('.sub').textContent,/이상 확보/);
 });
+test('unrounded values retain a positive gap even if displayed amounts coincide',()=>{
+  const f=fixture({values:['300.0억','300.0억','99.99%','300.0억','99.99%','300.0억','99.99%','0.0억']});
+  f.window.__SF_FORECAST_V81={month:'2026-10',mbo:300e8,goal:300e8,effectiveCurrent:299.98e8,forecast:299.98e8};
+  f.mutate();f.flush();
+  assert.equal(f.value('mboGap'),'<0.05억');
+  assert.equal(f.value('paceGap'),'<0.05억');
+  assert.equal(f.card('current').querySelector('.value').title,'29,998,000,000원');
+  assert.match(f.summary().innerHTML,/99.99%/);
+});
 console.log(`KPI display regressions passed (${passed} scenarios).`);

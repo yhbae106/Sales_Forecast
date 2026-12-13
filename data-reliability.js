@@ -31,6 +31,7 @@
       const text=JSON.stringify(value);
       try{storage.setItem(key,text);}
       catch{storage.keepForTab?.(key,text);persisted=false;}
+      if(key==='sales_forecast_v16')storage.rememberSales?.(text,value);
     }
     if(Number.isFinite(Date.parse(updatedAt))){
       try{storage.setItem(revisionKey,updatedAt);}catch{storage.keepForTab?.(revisionKey,updatedAt);}
@@ -73,9 +74,11 @@
     if(!object(shared)||!Array.isArray(shared.uploads))throw new Error('공용 매출 자료의 형식이 올바르지 않습니다.');
     if(shared.sourceFiles!==undefined&&!Array.isArray(shared.sourceFiles))throw new Error('원본 파일 목록의 형식이 올바르지 않습니다.');
     for(const key of ['mbo','gmbo','sched','closedVendors','uiText'])if(shared[key]!==undefined&&!object(shared[key]))throw new Error('공용 설정의 형식이 올바르지 않습니다: '+key);
+    const verifiedDates=new Set();
     for(const [i,row] of shared.uploads.entries()){
-      const amount=object(row)?amountOf(row):undefined;
-      if(!object(row)||!validDate(dateOf(row))||!String(row.v||row.vendor||'').trim()||amount===null||amount===undefined||String(amount).trim()===''||!Number.isFinite(Number(amount)))throw new Error('공용 매출 자료 '+(i+1)+'행의 일자·판매처·금액을 확인해 주세요.');
+      const amount=object(row)?amountOf(row):undefined,date=object(row)?dateOf(row):'';
+      if(!object(row)||(!verifiedDates.has(date)&&!validDate(date))||!String(row.v||row.vendor||'').trim()||amount===null||amount===undefined||String(amount).trim()===''||!Number.isFinite(Number(amount)))throw new Error('공용 매출 자료 '+(i+1)+'행의 일자·판매처·금액을 확인해 주세요.');
+      verifiedDates.add(date);
     }
     const latest=new Map();
     for(const src of shared.sourceFiles||[]){
@@ -223,7 +226,7 @@
     if(view.checkedAt)line('마지막 공용 자료 확인: '+stamp(view.checkedAt)+' (한국시간)');
     if(shared.updatedAt)line('공용 자료·설정 저장: '+stamp(shared.updatedAt)+' (한국시간) · 업로드 기준일과 별도입니다.');
     if(basis==='upload')line('업로드 기준일 '+asOf+'까지 신규 매출이 없으면 마지막 실적일 이후 구간은 0매출로 반영해 진행률을 계산합니다.');
-    line('현재 누계는 반영된 매출 실적의 합계입니다. 예상 마감은 과거 수금 단계·영업일·업체 마감을 반영한 추정값입니다. 예상액 중 300억 원을 넘는 부분은 익월 이월 가능액으로 별도 표시합니다. 실제 누계가 300억 원을 넘으면 실제 금액을 그대로 표시합니다.');
+    line('현재 누계는 반영된 매출 실적의 합계입니다. 예상 마감은 과거 수금 단계·영업일·업체 마감을 반영한 추정값입니다. 월 목표는 예상 마감의 상한이 아닙니다. 예를 들어 월 MBO가 300억 원이고 기준일 달성률이 105%이면 예상 마감은 315억 원입니다. 마감이 확정되면 실제 누계를 표시합니다.');
     if(view.message)line(view.message);
     if(view.kind==='cached'||view.kind==='unavailable'||view.saveState==='error'){const retry=doc.createElement('button');retry.type='button';retry.textContent='새로고침하여 다시 확인';retry.onclick=()=>browser.location.reload();body.appendChild(retry);}
   }

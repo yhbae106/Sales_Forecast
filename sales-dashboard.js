@@ -2,27 +2,50 @@
 (() => {
 const localStorage = (function createDashboardStorage(getStorage) {
   const tabValues = new Map();
+  // Read-only view for renderers. Master edits use their own working copy.
+  // Keying by the stored text also catches corrections with identical row counts.
+  let source, snapshot;
+  const invalidate = key => {
+    if (!key || key === 'sales_forecast_v16' || key === 'sales_forecast_v15') {
+      source = snapshot = undefined;
+    }
+  };
+  if (typeof window !== 'undefined') window.addEventListener('storage', event => invalidate(event.key));
   return {
+    rememberSales(text, value) {
+      source = text;
+      snapshot = value;
+    },
+    salesSnapshot() {
+      if (snapshot) return snapshot;
+      const raw = this.getItem('sales_forecast_v16') || this.getItem('sales_forecast_v15') || '{}';
+      if (source !== raw) this.rememberSales(raw, JSON.parse(raw) || {});
+      return snapshot;
+    },
     getItem(key) {
       const copy = tabValues.get(key);
       if (!copy) return getStorage().getItem(key);
       let stored;
       try { stored = getStorage().getItem(key); } catch { return copy.value; }
       if (stored === copy.previous) return copy.value;
+      invalidate(key);
       tabValues.delete(key);
       return stored;
     },
     setItem(key, value) {
       getStorage().setItem(key, value);
+      invalidate(key);
       tabValues.delete(key);
     },
     removeItem(key) {
       getStorage().removeItem(key);
+      invalidate(key);
       tabValues.delete(key);
     },
     keepForTab(key, value) {
       let previous = null;
       try { previous = getStorage().getItem(key); } catch {}
+      invalidate(key);
       tabValues.set(key, {previous, value});
     }
   };
@@ -46,10 +69,18 @@ window.__sfBundledScripts = {
     return label + '%';
   }
 
+  // Thousands of cells share just two common formats per render.
+  const amountFormats = new Map();
+  function decimal(value, digits = 1) {
+    if (!amountFormats.has(digits)) amountFormats.set(digits, new Intl.NumberFormat('ko-KR',
+      {minimumFractionDigits: digits, maximumFractionDigits: digits}));
+    return amountFormats.get(digits).format(value <= 0 && value > -.5 * 10 ** -digits ? 0 : value);
+  }
+
   function formatAmount(amount, mbo) {
     const value = amount / 1e8, target = mbo / 1e8;
     const digits = mbo > 0 ? displayDigits(value, target, 8) : 1;
-    const format = (n, d) => n.toLocaleString('ko-KR', {minimumFractionDigits:d, maximumFractionDigits:d});
+    const format = decimal;
     if (mbo > 0 && amount !== mbo && value.toFixed(digits) === target.toFixed(digits)) {
       return (amount < mbo ? '< ' : '> ') + format(target, 1);
     }
@@ -74,7 +105,30 @@ window.__sfBundledScripts = {
     return '<td class="' + tone + '" data-sf-rate="' + (available ? rate : '') + '"' + tooltip + '>' + label + '</td>';
   }
 
+  // Largest remainders conserve the won total and keep returns from assigning
+  // a negative sales requirement. Only eligible (open) vendors are passed in.
+  function allocateWon(amount, keys, weights) {
+    if (!keys.length) return {};
+    const total = Math.max(0, Math.round(amount));
+    const positive = keys.map(k => Math.max(0, Number(weights[k]) || 0));
+    const sum = positive.reduce((a, b) => a + b, 0);
+    const allocations = {}, fractions = [];
+    let left = total;
+    keys.forEach((key, i) => {
+      const share = total * (sum ? positive[i] / sum : 1 / keys.length);
+      const whole = Math.floor(share);
+      allocations[key] = whole;
+      left -= whole;
+      fractions.push({key, fraction:share - whole});
+    });
+    fractions.sort((a, b) => b.fraction - a.fraction);
+    for (let i = 0; i < left; i++) allocations[fractions[i].key]++;
+    return allocations;
+  }
+
   function readCell(element) {
+    const won = element.dataset?.sfAmountWon;
+    if (won !== undefined) return won === '' ? null : Number(won) / 1e8;
     const raw = element.dataset?.sfRate;
     if (raw === undefined) return undefined;
     return raw === '' ? null : Number(raw) * 100;
@@ -97,7 +151,18 @@ window.__sfBundledScripts = {
     }
   }
 
-  window.SFSalesPace = {cell, readCell, formatWorksheet, formatRate, formatAmount};
+  const recent = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) if (isIntersecting) {
+      recent.unobserve(target);
+      target.scrollLeft = target.scrollWidth;
+    }
+  }, {rootMargin: '320px 0px'});
+  function showRecent(box) {
+    if (recent) recent.observe(box);
+    else box.scrollLeft = box.scrollWidth;
+  }
+
+  window.SFSalesPace = {allocateWon, showRecent, decimal, cell, readCell, formatWorksheet, formatRate, formatAmount};
 })();
 
 },
@@ -224,6 +289,7 @@ window.__sfBundledScripts = {
       const text=JSON.stringify(value);
       try{storage.setItem(key,text);}
       catch{storage.keepForTab?.(key,text);persisted=false;}
+      if(key==='sales_forecast_v16')storage.rememberSales?.(text,value);
     }
     if(Number.isFinite(Date.parse(updatedAt))){
       try{storage.setItem(revisionKey,updatedAt);}catch{storage.keepForTab?.(revisionKey,updatedAt);}
@@ -266,9 +332,11 @@ window.__sfBundledScripts = {
     if(!object(shared)||!Array.isArray(shared.uploads))throw new Error('공용 매출 자료의 형식이 올바르지 않습니다.');
     if(shared.sourceFiles!==undefined&&!Array.isArray(shared.sourceFiles))throw new Error('원본 파일 목록의 형식이 올바르지 않습니다.');
     for(const key of ['mbo','gmbo','sched','closedVendors','uiText'])if(shared[key]!==undefined&&!object(shared[key]))throw new Error('공용 설정의 형식이 올바르지 않습니다: '+key);
+    const verifiedDates=new Set();
     for(const [i,row] of shared.uploads.entries()){
-      const amount=object(row)?amountOf(row):undefined;
-      if(!object(row)||!validDate(dateOf(row))||!String(row.v||row.vendor||'').trim()||amount===null||amount===undefined||String(amount).trim()===''||!Number.isFinite(Number(amount)))throw new Error('공용 매출 자료 '+(i+1)+'행의 일자·판매처·금액을 확인해 주세요.');
+      const amount=object(row)?amountOf(row):undefined,date=object(row)?dateOf(row):'';
+      if(!object(row)||(!verifiedDates.has(date)&&!validDate(date))||!String(row.v||row.vendor||'').trim()||amount===null||amount===undefined||String(amount).trim()===''||!Number.isFinite(Number(amount)))throw new Error('공용 매출 자료 '+(i+1)+'행의 일자·판매처·금액을 확인해 주세요.');
+      verifiedDates.add(date);
     }
     const latest=new Map();
     for(const src of shared.sourceFiles||[]){
@@ -416,7 +484,7 @@ window.__sfBundledScripts = {
     if(view.checkedAt)line('마지막 공용 자료 확인: '+stamp(view.checkedAt)+' (한국시간)');
     if(shared.updatedAt)line('공용 자료·설정 저장: '+stamp(shared.updatedAt)+' (한국시간) · 업로드 기준일과 별도입니다.');
     if(basis==='upload')line('업로드 기준일 '+asOf+'까지 신규 매출이 없으면 마지막 실적일 이후 구간은 0매출로 반영해 진행률을 계산합니다.');
-    line('현재 누계는 반영된 매출 실적의 합계입니다. 예상 마감은 과거 수금 단계·영업일·업체 마감을 반영한 추정값입니다. 예상액 중 300억 원을 넘는 부분은 익월 이월 가능액으로 별도 표시합니다. 실제 누계가 300억 원을 넘으면 실제 금액을 그대로 표시합니다.');
+    line('현재 누계는 반영된 매출 실적의 합계입니다. 예상 마감은 과거 수금 단계·영업일·업체 마감을 반영한 추정값입니다. 월 목표는 예상 마감의 상한이 아닙니다. 예를 들어 월 MBO가 300억 원이고 기준일 달성률이 105%이면 예상 마감은 315억 원입니다. 마감이 확정되면 실제 누계를 표시합니다.');
     if(view.message)line(view.message);
     if(view.kind==='cached'||view.kind==='unavailable'||view.saveState==='error'){const retry=doc.createElement('button');retry.type='button';retry.textContent='새로고침하여 다시 확인';retry.onclick=()=>browser.location.reload();body.appendChild(retry);}
   }
@@ -507,14 +575,20 @@ function useCached(error){
     const seed={uploads:window.SEED_DATA?.dailyRecords||[],sourceFiles:[]};window.__SF_SHARED_LAST=lastDate(seed);window.__SF_DISPLAY_DATE=displayDate(seed,window.__SF_SHARED_LAST);reliability.setView({shared:seed});
   }
   await load('shared-v31.js?v=134');await load('master-upload-v34.js?v=134');await load('upload-diff-v99.js?v=134');await load('kpi-layout-v37.js?v=134');await load('upper-history-v39.js?v=134');await load('vendor-mbo-gap-v43.js?v=134');await load('vendor-close-ui-v67.js?v=134');await load('boundary-forecast-v113.js?v=134');await load('forecast-progress-v81.js?v=134');await load('group-info-no-mbo-v82.js?v=134');
-  setBrand();reliability.renderProof();
+  setBrand();
   await load('group-no-mbo-final-v87.js?v=134');window.__sfCoreReady=true;window.dispatchEvent(new Event('sf-core-ready'));
 })().catch(error=>{status('대시보드 로딩 오류: '+error.message);window.__sfShowLoadError(error.message)});
 })();
 
 },
 "v16-legacy.js": function () {
-(()=>{'use strict';const $=id=>document.getElementById(id),N=v=>Number(v||0),W=v=>(N(v)/1e8).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:1}),P=v=>window.SFSalesPace.formatRate(v),X=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const KEY=[['수도권2,3','백제약품영등포지점'],['경남','백제약품(주)영남본부'],['충청','대전백제약품'],['강원','백제약품(주)원주지점'],['수도권1','(주)인천약품'],['수도권4,부산','(주)복산나이스'],['전라','유진약품(주)'],['대구','아이팜코리아(주)']],BK=KEY.slice(0,4).map(x=>x[1]),KN=KEY.map(x=>x[1]);const DEFAULT_S={'2026-04':['2026-04-21','2026-04-24'],'2026-05':['2026-05-20','2026-05-26'],'2026-06':['2026-06-19','2026-06-24'],'2026-07':['2026-07-22','2026-07-27'],'2026-08':['2026-08-20','2026-08-25']};const STORE='sales_forecast_v16';let st={seed:[],up:[],mbo:{},gmbo:{},sched:{...DEFAULT_S},sel:null,tab:'materials'},allCache=null;try{const z=JSON.parse(localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}');st.mbo=z.mbo||{};st.gmbo=z.gmbo||z.groupMbo||{};st.sched=Object.assign({},DEFAULT_S,z.sched||{});st.up=z.up||z.uploadRows||z.uploads||[]}catch(e){}const save=()=>{try{localStorage.setItem(STORE,JSON.stringify({mbo:st.mbo,gmbo:st.gmbo,sched:st.sched,up:st.up}))}catch(e){$('status').textContent='브라우저 저장 공간 부족: 백업 후 오래된 업로드를 정리해 주세요.'}};
+(()=>{'use strict';const $=id=>document.getElementById(id),N=v=>Number(v||0),W=v=>window.SFSalesPace.decimal(N(v)/1e8),P=v=>window.SFSalesPace.formatRate(v),X=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const KEY=[['수도권2,3','백제약품영등포지점'],['경남','백제약품(주)영남본부'],['충청','대전백제약품'],['강원','백제약품(주)원주지점'],['수도권1','(주)인천약품'],['수도권4,부산','(주)복산나이스'],['전라','유진약품(주)'],['대구','아이팜코리아(주)']],BK=KEY.slice(0,4).map(x=>x[1]),KN=KEY.map(x=>x[1]);const DEFAULT_S={'2026-04':['2026-04-21','2026-04-24'],'2026-05':['2026-05-20','2026-05-26'],'2026-06':['2026-06-19','2026-06-24'],'2026-07':['2026-07-22','2026-07-27'],'2026-08':['2026-08-20','2026-08-25']};const STORE='sales_forecast_v16';let st={seed:[],up:[],mbo:{},gmbo:{},sched:{...DEFAULT_S},sel:null,tab:'materials'},allCache=null;try{const z=localStorage.salesSnapshot?.()||JSON.parse(localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}');
+ const settings=JSON.parse(JSON.stringify({mbo:z.mbo,gmbo:z.gmbo||z.groupMbo,sched:z.sched}));
+ st.mbo=settings.mbo||{};st.gmbo=settings.gmbo||{};st.sched={...DEFAULT_S,...settings.sched};st.up=z.up||z.uploadRows||z.uploads||[]}catch(e){}const save=(field)=>{try{
+ const latest=localStorage.salesSnapshot?.()||{};
+ const gmbo=field==='group'?st.gmbo:latest.gmbo||latest.groupMbo||st.gmbo;
+ localStorage.setItem(STORE,JSON.stringify({...latest,mbo:st.mbo,gmbo,sched:st.sched,up:field==='upload'?st.up:latest.up||st.up}))
+}catch(e){$('status').textContent='브라우저 저장 공간 부족: 백업 후 오래된 업로드를 정리해 주세요.'}};
 function salesIndex(){
  if(allCache)return allCache;
  const byMonth=new Map(),groups=new Set(),replaced=new Set(st.up.map(r=>r.d));
@@ -544,7 +618,7 @@ const sum=a=>a.reduce((s,r)=>s+N(r.a),0);
 const daily=m=>salesIndex().byMonth.get(m)?.daily||{};
 const latest=m=>salesIndex().byMonth.get(m)?.last||null;
 const total=m=>salesIndex().byMonth.get(m)?.total||0;
-const biz=m=>{const[y,mo]=m.split('-').map(Number),a=[],kr=window.SEED_DATA?.krHolidays2026||{},custom=window.SEED_DATA?.customHolidaysByMonth||{},hol=new Set(Object.keys(kr).filter(d=>d.slice(0,7)===m));const x=custom[m];if(Array.isArray(x))x.forEach(d=>hol.add(String(d)));else if(x&&typeof x==='object')Object.keys(x).forEach(d=>hol.add(d));for(let d=new Date(y,mo-1,1);d.getMonth()===mo-1;d.setDate(d.getDate()+1)){const ds=`${y}-${String(mo).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;if(d.getDay()!=0&&d.getDay()!=6&&!hol.has(ds))a.push(ds)}return a};function phase(m,date){const b=biz(m),s=st.sched[m]||['',''];let i=Math.max(0,b.filter(x=>x<=date).length-1),a=s[0]?Math.max(0,b.filter(x=>x<=s[0]).length-1):Math.floor(b.length*.55),c=s[1]?Math.max(a+1,b.filter(x=>x<=s[1]).length-1):Math.floor(b.length*.75);return i<=a?[0,a?i/a:0]:i<=c?[1,(i-a)/Math.max(1,c-a)]:[2,(i-c)/Math.max(1,b.length-1-c)]}function eq(m,ph){const b=biz(m),s=st.sched[m]||['',''];let a=s[0]?Math.max(0,b.filter(x=>x<=s[0]).length-1):Math.floor(b.length*.55),c=s[1]?Math.max(a+1,b.filter(x=>x<=s[1]).length-1):Math.floor(b.length*.75),i=ph[0]===0?Math.round(a*ph[1]):ph[0]===1?Math.round(a+(c-a)*ph[1]):Math.round(c+(b.length-1-c)*ph[1]);return b[Math.max(0,Math.min(b.length-1,i))]}function cum(m,d){let s=0;Object.entries(daily(m)).forEach(([x,v])=>{if(x<=d)s+=v});return s}function progress(m,d){if(!d)return 0;const sc=st.sched[m]||[];if(!sc[0]||!sc[1])return 0;const ph=phase(m,d),a=[];closed().forEach(h=>{const f=total(h),c=cum(h,eq(h,ph));if(f>0&&c>0&&c/f<1.4)a.push(c/f)});return a.length?a.reduce((x,y)=>x+y,0)/a.length:0}function rebuild(prefer){let ms=months();Object.keys(st.mbo).forEach(m=>{if(!ms.includes(m))ms.push(m)});Object.keys(st.sched).forEach(m=>{if((st.sched[m]||[]).some(Boolean)&&!ms.includes(m))ms.push(m)});ms.sort();$('month').innerHTML=ms.map(m=>`<option value="${m}">${m.replace('-','.')}</option>`).join('');$('month').value=ms.includes(prefer)?prefer:(latestMonth()||ms.at(-1)||'')}function sync(){const m=active(),s=st.sched[m]||['',''];$('mbo').value=st.mbo[m]??'';$('first').value=s[0]||'';$('second').value=s[1]||''}const card=(l,v,sub,c='')=>`<div class="card"><div class="label">${l}</div><div class="value ${c}">${v}</div><div class="sub">${sub||''}</div></div>`;function cards(){const m=active(),salesLast=latest(m),d=window.SFDataReliability?.sourceAsOfDate(window.__sfSharedMeta||{},m,salesLast)||salesLast,cur=total(m),M=st.mbo[m]==null?null:N(st.mbo[m])*1e8,isClosed=closed().includes(m),p=isClosed?1:progress(m,d),goal=M!=null&&p?M*p:null,fc=isClosed?cur:(p?cur/p:null);$('asof').textContent=d?`${Number(d.slice(5,7))}/${Number(d.slice(8))} ${d!==salesLast?'업로드 기준':'실적 기준'}`:isClosed?'월 마감':'데이터 없음';$('cards').innerHTML=card('현재 누계',window.SFSalesPace.formatAmount(cur,M)+'억',d||m,'good')+card('MBO 목표',M==null?'입력 필요':W(M)+'억','월별 직접 입력','warn')+card('현재 MBO 달성률',M?P(cur/M):'MBO 입력 필요','현재 누계 ÷ MBO','info')+card('예상 마감',fc==null?'발행일/데이터 필요':window.SFSalesPace.formatAmount(fc,M)+'억',isClosed?'마감 확정':'과거 동일 진행위치 기준','good')+card('예상 MBO 달성률',M&&fc!=null?P(fc/M):'MBO 입력 필요','예상마감 ÷ MBO',M&&fc>=M?'good':'warn')+card('기준일 목표 누계',goal==null?'계산 대기':W(goal)+'억','오늘까지 있어야 하는 금액','info')+card('기준일 달성률',goal?P(cur/goal):'계산 대기','실제 누계 ÷ 기준 목표',goal&&cur>=goal?'good':'bad')+card('기준일 부족액',goal==null?'계산 대기':W(Math.max(0,goal-cur))+'억',goal&&cur<goal?'추가 필요':'기준 이상','bad')}function filter(rs,sel=st.sel){if(!sel)return rs;if(sel.type==='group')return rs.filter(r=>r.g===sel.name);if(sel.type==='vendor'){if(sel.name==='권역 외 업체')return rs.filter(r=>!KN.includes(r.v));const vs=sel.name==='백제약품 전체 합계'?BK:[sel.name];return rs.filter(r=>vs.includes(r.v))}return rs}function vendor(){const rs=rows(),mp={};rs.forEach(r=>mp[r.v]=(mp[r.v]||0)+N(r.a));const t=sum(rs);let h='';KEY.forEach((k,i)=>{const a=mp[k[1]]||0;h+=`<tr class="click" data-v="${X(k[1])}"><td>${k[0]}</td><td>${X(k[1])}</td><td>${W(a)}</td><td>${P(a/Math.max(1,t))}</td></tr>`;if(i===3){const b=BK.reduce((s,v)=>s+(mp[v]||0),0);h+=`<tr class="click subtotal" data-v="백제약품 전체 합계"><td>백제약품 전체 합계</td><td>4개 백제 합산</td><td>${W(b)}</td><td>${P(b/Math.max(1,t))}</td></tr>`}});const o=Object.keys(mp).filter(v=>!KN.includes(v)).reduce((s,v)=>s+mp[v],0);h+=`<tr class="click subtotal" data-v="권역 외 업체"><td>권역 외 업체</td><td>그 외 업체 전체</td><td>${W(o)}</td><td>${P(o/Math.max(1,t))}</td></tr>`;$('vendorTable').innerHTML='<thead><tr><th>권역</th><th>업체</th><th>매출(억)</th><th>비중</th></tr></thead><tbody>'+h+'</tbody>';document.querySelectorAll('#vendorTable [data-v]').forEach(x=>x.onclick=()=>{st.sel={type:'vendor',name:x.dataset.v};render()})}function groups(){const rs=filter(rows(),st.sel&&st.sel.type==='vendor'?st.sel:null),mp={};rs.forEach(r=>mp[r.g]=(mp[r.g]||0)+N(r.a));const t=sum(rs);$('groupTable').innerHTML='<thead><tr><th>제품군</th><th>매출(억)</th><th>비중</th></tr></thead><tbody>'+Object.entries(mp).sort((a,b)=>b[1]-a[1]).map(([g,a])=>`<tr class="click" data-g="${X(g)}"><td>${X(g)}</td><td>${W(a)}</td><td>${P(a/Math.max(1,t))}</td></tr>`).join('')+'</tbody>';document.querySelectorAll('#groupTable [data-g]').forEach(x=>x.onclick=()=>{st.sel={type:'group',name:x.dataset.g};$('groupTarget').value=x.dataset.g;render()})}function detail(){const rs=filter(rows()),k=st.tab,mp={};rs.forEach(r=>{const q=k==='materials'?r.m:k==='groups'?r.g:r.v;mp[q]=(mp[q]||0)+N(r.a)});const t=sum(rs);$('detailTitle').textContent=st.sel?(st.sel.type==='group'?'제품군 상세 · ':'업체 상세 · ')+st.sel.name:'전체 상세 현황';$('detailSub').textContent=`${active()} · 선택 범위 ${W(t)}억`;$('detailTable').innerHTML='<thead><tr><th>'+(k==='materials'?'품목(자재명)':k==='groups'?'제품군':'업체')+'</th><th>매출(억)</th><th>비중</th></tr></thead><tbody>'+Object.entries(mp).sort((a,b)=>b[1]-a[1]).map(([q,a])=>`<tr><td>${X(q)}</td><td>${W(a)}</td><td>${P(a/Math.max(1,t))}</td></tr>`).join('')+'</tbody>'}function mapAt(m,cut,k){const mp={};filter(rows(m).filter(r=>r.d<=cut)).forEach(r=>{const q=k==='materials'?r.m:k==='groups'?r.g:r.v;mp[q]=(mp[q]||0)+N(r.a)});return mp}function mapFull(m,k){const mp={};filter(rows(m)).forEach(r=>{const q=k==='materials'?r.m:k==='groups'?r.g:r.v;mp[q]=(mp[q]||0)+N(r.a)});return mp}function compare(){const cur=latestMonth(),d=latest(cur),hist=closed(),k=st.tab;if(!d||!hist.length)return $('compareTable').innerHTML='<tbody><tr><td>비교 가능한 확정월이 없습니다.</td></tr></tbody>';const ph=phase(cur,d),prev=hist.at(-1),pm=mapAt(prev,eq(prev,ph),k),cm=mapAt(cur,d,k),full={};hist.forEach(m=>full[m]=mapFull(m,k));const keys=new Set([...Object.keys(cm),...hist.flatMap(m=>Object.keys(full[m]))]);const show=hist.slice(-6),arr=[...keys].map(q=>{const av=hist.reduce((s,m)=>s+N(full[m][q]),0)/hist.length,pa=hist.reduce((s,m)=>s+N(mapAt(m,eq(m,ph),k)[q]),0)/hist.length,c=N(cm[q]),pv=N(pm[q]);return[q,av,c,pv,c-pv,pa?c/pa:null]}).sort((a,b)=>b[2]-a[2]).slice(0,180);$('compareTitle').textContent=`확정월 평균(${hist[0]} ~ ${hist.at(-1)}) · ${cur} 진행 비교`;$('compareTable').innerHTML='<thead><tr><th>'+(k==='materials'?'품목':k==='groups'?'제품군':'업체')+'</th>'+show.map(m=>`<th>${m.slice(2).replace('-','.')}</th>`).join('')+'<th>확정월 평균</th><th>진행월 현재</th><th>직전월 동일위치</th><th>직전월 대비 증감</th><th>순도율</th></tr></thead><tbody>'+arr.map(r=>`<tr><td>${X(r[0])}</td>${show.map(m=>`<td>${W(full[m][r[0]]||0)}</td>`).join('')}<td>${W(r[1])}</td><td>${W(r[2])}</td><td>${W(r[3])}</td><td class="${r[4]>=0?'good':'bad'}">${r[4]>=0?'+':''}${W(r[4])}</td><td class="${r[5]!=null&&r[5]>=1?'good':'bad'}">${r[5]==null?'-':P(r[5])}</td></tr>`).join('')+'</tbody>'}function groupTarget(){if(window.__SF_UNIFIED_FINAL_ACTIVE)return;const sel=$('groupTarget'),keep=sel.value,gs=salesIndex().groups;sel.innerHTML='<option value="">제품군 선택</option>'+gs.map(g=>`<option value="${X(g)}">${X(g)}</option>`).join('');if(gs.includes(keep))sel.value=keep;const g=sel.value,m=active();if(!g){$('groupMbo').value='';$('groupCurrent').textContent=$('groupRate').textContent=$('groupNeed').textContent='-';return $('groupTargetTable').innerHTML='<tbody><tr><td>제품군을 선택하고 MBO를 입력하세요.</td></tr></tbody>'}const val=(st.gmbo[m]||{})[g];$('groupMbo').value=val??'';const target=val==null?null:N(val)*1e8,curRows=rows(m).filter(r=>r.g===g),cur=sum(curRows);$('groupCurrent').textContent=W(cur)+'억';$('groupRate').textContent=target?P(cur/target):'-';$('groupNeed').textContent=target==null?'-':W(Math.max(0,target-cur))+'억';if(target==null)return $('groupTargetTable').innerHTML='<tbody><tr><td>제품군 MBO를 입력하면 업체별 추가 필요액을 계산합니다.</td></tr></tbody>';let hm={},ht=0;closed().forEach(x=>rows(x).filter(r=>r.g===g).forEach(r=>{hm[r.v]=(hm[r.v]||0)+N(r.a);ht+=N(r.a)}));let cm={};curRows.forEach(r=>cm[r.v]=(cm[r.v]||0)+N(r.a));const vs=new Set([...Object.keys(hm),...Object.keys(cm)]),a=[...vs].map(v=>{const sh=ht?hm[v]/ht:0,t=target*sh,c=cm[v]||0;return[v,sh,c,t,Math.max(0,t-c)]}).sort((x,y)=>y[4]-x[4]);$('groupTargetTable').innerHTML='<thead><tr><th>업체</th><th>과거 구성비</th><th>현재 누계</th><th>업체 목표</th><th>추가 필요</th></tr></thead><tbody>'+a.map(r=>`<tr><td>${X(r[0])}</td><td>${P(r[1])}</td><td>${W(r[2])}</td><td>${W(r[3])}</td><td class="${r[4]>0?'warn':'good'}">${W(r[4])}</td></tr>`).join('')+'</tbody>'}function render(){cards();vendor();groups();groupTarget()}function loadX(cb){if(window.XLSX)return cb();const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';s.onload=cb;s.onerror=()=>$('status').textContent='Excel 모듈 로딩 실패: 회사망 CDN 차단 여부를 확인해 주세요.';document.head.appendChild(s)}function pd(v){if(v instanceof Date)return v.toISOString().slice(0,10);if(typeof v==='number'){const q=XLSX.SSF.parse_date_code(v);if(q)return`${q.y}-${String(q.m).padStart(2,'0')}-${String(q.d).padStart(2,'0')}`}const m=String(v||'').match(/(20\d{2})[.\/-](\d{1,2})[.\/-](\d{1,2})/);return m?`${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`:null}async function upload(fs){loadX(async()=>{try{let newest='';for(const f of fs){const wb=XLSX.read(await f.arrayBuffer(),{type:'array',cellDates:true}),ws=wb.Sheets[wb.SheetNames[0]],raw=XLSX.utils.sheet_to_json(ws,{defval:null,raw:true}),mp={},dates=new Set;raw.forEach(r=>{const d=pd(r['일자']),v=r['판매처명'];if(!d||!v)return;dates.add(d);const g=String(r['제품계층구조2 명']||'미분류'),mt=String(r['자재명']||'미분류'),key=[d,v,g,mt].join('\u0001');mp[key]=(mp[key]||0)+N(r['실매출액'])});const dl=[...dates];st.up=st.up.filter(r=>!dl.includes(r.d));Object.entries(mp).forEach(([k,a])=>{const p=k.split('\u0001');st.up.push({d:p[0],v:p[1],g:p[2],m:p[3],a})});allCache=null;newest=[...dl.map(d=>d.slice(0,7)),newest].filter(Boolean).sort().at(-1);$('status').textContent=`${f.name} 반영 완료 · ${dl.join(', ')}`}save();rebuild(newest);sync();render()}catch(e){$('status').textContent='업로드 오류: '+e.message}})}$('upload').onchange=function(){if(this.files.length)upload([...this.files]);this.value=''};function commitSettings(){const m=active();if(!m)return;const mv=String($('mbo').value??'').trim();if(mv==='')delete st.mbo[m];else st.mbo[m]=N(mv);st.sched[m]=st.sched[m]||['',''];st.sched[m][0]=$('first').value||'';st.sched[m][1]=$('second').value||'';save();cards();window.dispatchEvent(new CustomEvent('sf-settings-committed',{detail:{month:m}}))}$('mbo').oninput=function(){this.dataset.sfDirty='1'};$('mbo').onchange=function(){this.dataset.sfDirty='';commitSettings()};$('mbo').onkeydown=function(e){if(e.key==='Enter'){e.preventDefault();this.blur()}};$('first').onchange=commitSettings;$('second').onchange=commitSettings;$('month').onchange=()=>{st.sel=null;sync();render()};$('groupTarget').onchange=groupTarget;$('groupMbo').oninput=function(){const g=$('groupTarget').value;if(!g)return;st.gmbo[active()]=st.gmbo[active()]||{};if(this.value==='')delete st.gmbo[active()][g];else st.gmbo[active()][g]=N(this.value);save();groupTarget()};document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{st.tab=b.dataset.tab;document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));b.classList.add('active');detail();compare()});window.addEventListener('sf-data-refreshed',e=>{st.up=Array.isArray(window.__SF_SHARED_UPLOADS)?[...window.__SF_SHARED_UPLOADS]:st.up;allCache=null;const prefer=e.detail?.month||latestMonth();rebuild(prefer);sync();render()});function startWithSeed() {
+const biz=m=>{const[y,mo]=m.split('-').map(Number),a=[],kr=window.SEED_DATA?.krHolidays2026||{},custom=window.SEED_DATA?.customHolidaysByMonth||{},hol=new Set(Object.keys(kr).filter(d=>d.slice(0,7)===m));const x=custom[m];if(Array.isArray(x))x.forEach(d=>hol.add(String(d)));else if(x&&typeof x==='object')Object.keys(x).forEach(d=>hol.add(d));for(let d=new Date(y,mo-1,1);d.getMonth()===mo-1;d.setDate(d.getDate()+1)){const ds=`${y}-${String(mo).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;if(d.getDay()!=0&&d.getDay()!=6&&!hol.has(ds))a.push(ds)}return a};function phase(m,date){const b=biz(m),s=st.sched[m]||['',''];let i=Math.max(0,b.filter(x=>x<=date).length-1),a=s[0]?Math.max(0,b.filter(x=>x<=s[0]).length-1):Math.floor(b.length*.55),c=s[1]?Math.max(a+1,b.filter(x=>x<=s[1]).length-1):Math.floor(b.length*.75);return i<=a?[0,a?i/a:0]:i<=c?[1,(i-a)/Math.max(1,c-a)]:[2,(i-c)/Math.max(1,b.length-1-c)]}function eq(m,ph){const b=biz(m),s=st.sched[m]||['',''];let a=s[0]?Math.max(0,b.filter(x=>x<=s[0]).length-1):Math.floor(b.length*.55),c=s[1]?Math.max(a+1,b.filter(x=>x<=s[1]).length-1):Math.floor(b.length*.75),i=ph[0]===0?Math.round(a*ph[1]):ph[0]===1?Math.round(a+(c-a)*ph[1]):Math.round(c+(b.length-1-c)*ph[1]);return b[Math.max(0,Math.min(b.length-1,i))]}function cum(m,d){let s=0;Object.entries(daily(m)).forEach(([x,v])=>{if(x<=d)s+=v});return s}function progress(m,d){if(!d)return 0;const sc=st.sched[m]||[];if(!sc[0]||!sc[1])return 0;const ph=phase(m,d),a=[];closed().forEach(h=>{const f=total(h),c=cum(h,eq(h,ph));if(f>0&&c>0&&c/f<1.4)a.push(c/f)});return a.length?a.reduce((x,y)=>x+y,0)/a.length:0}function rebuild(prefer){let ms=months();Object.keys(st.mbo).forEach(m=>{if(!ms.includes(m))ms.push(m)});Object.keys(st.sched).forEach(m=>{if((st.sched[m]||[]).some(Boolean)&&!ms.includes(m))ms.push(m)});ms.sort();$('month').innerHTML=ms.map(m=>`<option value="${m}">${m.replace('-','.')}</option>`).join('');$('month').value=ms.includes(prefer)?prefer:(latestMonth()||ms.at(-1)||'')}function sync(){const m=active(),s=st.sched[m]||['',''];$('mbo').value=st.mbo[m]??'';$('first').value=s[0]||'';$('second').value=s[1]||''}const card=(l,v,sub,c='')=>`<div class="card"><div class="label">${l}</div><div class="value ${c}">${v}</div><div class="sub">${sub||''}</div></div>`;function cards(){const m=active(),salesLast=latest(m),d=window.SFDataReliability?.sourceAsOfDate(window.__sfSharedMeta||{},m,salesLast)||salesLast,cur=total(m),M=st.mbo[m]==null?null:N(st.mbo[m])*1e8,isClosed=closed().includes(m),p=isClosed?1:window.__sfBundledScripts?0:progress(m,d),goal=M!=null&&p?M*p:null,fc=isClosed?cur:(p?cur/p:null);$('asof').textContent=d?`${Number(d.slice(5,7))}/${Number(d.slice(8))} ${d!==salesLast?'업로드 기준':'실적 기준'}`:isClosed?'월 마감':'데이터 없음';$('cards').innerHTML=card('현재 누계',window.SFSalesPace.formatAmount(cur,M)+'억',d||m,'good')+card('MBO 목표',M==null?'입력 필요':W(M)+'억','월별 직접 입력','warn')+card('현재 MBO 달성률',M?P(cur/M):'MBO 입력 필요','현재 누계 ÷ MBO','info')+card('예상 마감',fc==null?'발행일/데이터 필요':window.SFSalesPace.formatAmount(fc,M)+'억',isClosed?'마감 확정':'과거 동일 진행위치 기준','good')+card('예상 MBO 달성률',M&&fc!=null?P(fc/M):'MBO 입력 필요','예상마감 ÷ MBO',M&&fc>=M?'good':'warn')+card('기준일 목표 누계',goal==null?'계산 대기':W(goal)+'억','오늘까지 있어야 하는 금액','info')+card('기준일 달성률',goal?P(cur/goal):'계산 대기','실제 누계 ÷ 기준 목표',goal&&cur>=goal?'good':'bad')+card('기준일 부족액',goal==null?'계산 대기':W(Math.max(0,goal-cur))+'억',goal&&cur<goal?'추가 필요':'기준 이상','bad')}function filter(rs,sel=st.sel){if(!sel)return rs;if(sel.type==='group')return rs.filter(r=>r.g===sel.name);if(sel.type==='vendor'){if(sel.name==='권역 외 업체')return rs.filter(r=>!KN.includes(r.v));const vs=sel.name==='백제약품 전체 합계'?BK:[sel.name];return rs.filter(r=>vs.includes(r.v))}return rs}function vendor(){const rs=rows(),mp={};rs.forEach(r=>mp[r.v]=(mp[r.v]||0)+N(r.a));const t=sum(rs);let h='';KEY.forEach((k,i)=>{const a=mp[k[1]]||0;h+=`<tr class="click" data-v="${X(k[1])}"><td>${k[0]}</td><td>${X(k[1])}</td><td>${W(a)}</td><td>${P(a/Math.max(1,t))}</td></tr>`;if(i===3){const b=BK.reduce((s,v)=>s+(mp[v]||0),0);h+=`<tr class="click subtotal" data-v="백제약품 전체 합계"><td>백제약품 전체 합계</td><td>4개 백제 합산</td><td>${W(b)}</td><td>${P(b/Math.max(1,t))}</td></tr>`}});const o=Object.keys(mp).filter(v=>!KN.includes(v)).reduce((s,v)=>s+mp[v],0);h+=`<tr class="click subtotal" data-v="권역 외 업체"><td>권역 외 업체</td><td>그 외 업체 전체</td><td>${W(o)}</td><td>${P(o/Math.max(1,t))}</td></tr>`;$('vendorTable').innerHTML='<thead><tr><th>권역</th><th>업체</th><th>매출(억)</th><th>비중</th></tr></thead><tbody>'+h+'</tbody>';document.querySelectorAll('#vendorTable [data-v]').forEach(x=>x.onclick=()=>{st.sel={type:'vendor',name:x.dataset.v};render()})}function groups(){const rs=filter(rows(),st.sel&&st.sel.type==='vendor'?st.sel:null),mp={};rs.forEach(r=>mp[r.g]=(mp[r.g]||0)+N(r.a));const t=sum(rs);$('groupTable').innerHTML='<thead><tr><th>제품군</th><th>매출(억)</th><th>비중</th></tr></thead><tbody>'+Object.entries(mp).sort((a,b)=>b[1]-a[1]).map(([g,a])=>`<tr class="click" data-g="${X(g)}"><td>${X(g)}</td><td>${W(a)}</td><td>${P(a/Math.max(1,t))}</td></tr>`).join('')+'</tbody>';document.querySelectorAll('#groupTable [data-g]').forEach(x=>x.onclick=()=>{st.sel={type:'group',name:x.dataset.g};$('groupTarget').value=x.dataset.g;render()})}function detail(){const rs=filter(rows()),k=st.tab,mp={};rs.forEach(r=>{const q=k==='materials'?r.m:k==='groups'?r.g:r.v;mp[q]=(mp[q]||0)+N(r.a)});const t=sum(rs);$('detailTitle').textContent=st.sel?(st.sel.type==='group'?'제품군 상세 · ':'업체 상세 · ')+st.sel.name:'전체 상세 현황';$('detailSub').textContent=`${active()} · 선택 범위 ${W(t)}억`;$('detailTable').innerHTML='<thead><tr><th>'+(k==='materials'?'품목(자재명)':k==='groups'?'제품군':'업체')+'</th><th>매출(억)</th><th>비중</th></tr></thead><tbody>'+Object.entries(mp).sort((a,b)=>b[1]-a[1]).map(([q,a])=>`<tr><td>${X(q)}</td><td>${W(a)}</td><td>${P(a/Math.max(1,t))}</td></tr>`).join('')+'</tbody>'}function mapAt(m,cut,k){const mp={};filter(rows(m).filter(r=>r.d<=cut)).forEach(r=>{const q=k==='materials'?r.m:k==='groups'?r.g:r.v;mp[q]=(mp[q]||0)+N(r.a)});return mp}function mapFull(m,k){const mp={};filter(rows(m)).forEach(r=>{const q=k==='materials'?r.m:k==='groups'?r.g:r.v;mp[q]=(mp[q]||0)+N(r.a)});return mp}function compare(){const cur=latestMonth(),d=latest(cur),hist=closed(),k=st.tab;if(!d||!hist.length)return $('compareTable').innerHTML='<tbody><tr><td>비교 가능한 확정월이 없습니다.</td></tr></tbody>';const ph=phase(cur,d),prev=hist.at(-1),pm=mapAt(prev,eq(prev,ph),k),cm=mapAt(cur,d,k),full={};hist.forEach(m=>full[m]=mapFull(m,k));const keys=new Set([...Object.keys(cm),...hist.flatMap(m=>Object.keys(full[m]))]);const show=hist.slice(-6),arr=[...keys].map(q=>{const av=hist.reduce((s,m)=>s+N(full[m][q]),0)/hist.length,pa=hist.reduce((s,m)=>s+N(mapAt(m,eq(m,ph),k)[q]),0)/hist.length,c=N(cm[q]),pv=N(pm[q]);return[q,av,c,pv,c-pv,pa?c/pa:null]}).sort((a,b)=>b[2]-a[2]).slice(0,180);$('compareTitle').textContent=`확정월 평균(${hist[0]} ~ ${hist.at(-1)}) · ${cur} 진행 비교`;$('compareTable').innerHTML='<thead><tr><th>'+(k==='materials'?'품목':k==='groups'?'제품군':'업체')+'</th>'+show.map(m=>`<th>${m.slice(2).replace('-','.')}</th>`).join('')+'<th>확정월 평균</th><th>진행월 현재</th><th>직전월 동일위치</th><th>직전월 대비 증감</th><th>순도율</th></tr></thead><tbody>'+arr.map(r=>`<tr><td>${X(r[0])}</td>${show.map(m=>`<td>${W(full[m][r[0]]||0)}</td>`).join('')}<td>${W(r[1])}</td><td>${W(r[2])}</td><td>${W(r[3])}</td><td class="${r[4]>=0?'good':'bad'}">${r[4]>=0?'+':''}${W(r[4])}</td><td class="${r[5]!=null&&r[5]>=1?'good':'bad'}">${r[5]==null?'-':P(r[5])}</td></tr>`).join('')+'</tbody>'}function groupTarget(){if(window.__SF_UNIFIED_FINAL_ACTIVE)return;const sel=$('groupTarget'),keep=sel.value,gs=salesIndex().groups;sel.innerHTML='<option value="">제품군 선택</option>'+gs.map(g=>`<option value="${X(g)}">${X(g)}</option>`).join('');if(gs.includes(keep))sel.value=keep;const g=sel.value,m=active();if(!g){$('groupMbo').value='';$('groupCurrent').textContent=$('groupRate').textContent=$('groupNeed').textContent='-';return $('groupTargetTable').innerHTML='<tbody><tr><td>제품군을 선택하고 MBO를 입력하세요.</td></tr></tbody>'}const val=(st.gmbo[m]||{})[g];$('groupMbo').value=val??'';const target=val==null?null:N(val)*1e8,curRows=rows(m).filter(r=>r.g===g),cur=sum(curRows);$('groupCurrent').textContent=W(cur)+'억';$('groupRate').textContent=target?P(cur/target):'-';$('groupNeed').textContent=target==null?'-':W(Math.max(0,target-cur))+'억';if(target==null)return $('groupTargetTable').innerHTML='<tbody><tr><td>제품군 MBO를 입력하면 업체별 추가 필요액을 계산합니다.</td></tr></tbody>';let hm={},ht=0;closed().forEach(x=>rows(x).filter(r=>r.g===g).forEach(r=>{hm[r.v]=(hm[r.v]||0)+N(r.a);ht+=N(r.a)}));let cm={};curRows.forEach(r=>cm[r.v]=(cm[r.v]||0)+N(r.a));const vs=new Set([...Object.keys(hm),...Object.keys(cm)]),a=[...vs].map(v=>{const sh=ht?hm[v]/ht:0,t=target*sh,c=cm[v]||0;return[v,sh,c,t,Math.max(0,t-c)]}).sort((x,y)=>y[4]-x[4]);$('groupTargetTable').innerHTML='<thead><tr><th>업체</th><th>과거 구성비</th><th>현재 누계</th><th>업체 목표</th><th>추가 필요</th></tr></thead><tbody>'+a.map(r=>`<tr><td>${X(r[0])}</td><td>${P(r[1])}</td><td>${W(r[2])}</td><td>${W(r[3])}</td><td class="${r[4]>0?'warn':'good'}">${W(r[4])}</td></tr>`).join('')+'</tbody>'}function render(){cards();if(!window.__sfBundledScripts){vendor();groups()}groupTarget()}function loadX(cb){if(window.XLSX)return cb();const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';s.onload=cb;s.onerror=()=>$('status').textContent='Excel 모듈 로딩 실패: 회사망 CDN 차단 여부를 확인해 주세요.';document.head.appendChild(s)}function pd(v){if(v instanceof Date)return v.toISOString().slice(0,10);if(typeof v==='number'){const q=XLSX.SSF.parse_date_code(v);if(q)return`${q.y}-${String(q.m).padStart(2,'0')}-${String(q.d).padStart(2,'0')}`}const m=String(v||'').match(/(20\d{2})[.\/-](\d{1,2})[.\/-](\d{1,2})/);return m?`${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`:null}async function upload(fs){loadX(async()=>{try{let newest='';for(const f of fs){const wb=XLSX.read(await f.arrayBuffer(),{type:'array',cellDates:true}),ws=wb.Sheets[wb.SheetNames[0]],raw=XLSX.utils.sheet_to_json(ws,{defval:null,raw:true}),mp={},dates=new Set;raw.forEach(r=>{const d=pd(r['일자']),v=r['판매처명'];if(!d||!v)return;dates.add(d);const g=String(r['제품계층구조2 명']||'미분류'),mt=String(r['자재명']||'미분류'),key=[d,v,g,mt].join('\u0001');mp[key]=(mp[key]||0)+N(r['실매출액'])});const dl=[...dates];st.up=st.up.filter(r=>!dl.includes(r.d));Object.entries(mp).forEach(([k,a])=>{const p=k.split('\u0001');st.up.push({d:p[0],v:p[1],g:p[2],m:p[3],a})});allCache=null;newest=[...dl.map(d=>d.slice(0,7)),newest].filter(Boolean).sort().at(-1);$('status').textContent=`${f.name} 반영 완료 · ${dl.join(', ')}`}save('upload');rebuild(newest);sync();render()}catch(e){$('status').textContent='업로드 오류: '+e.message}})}$('upload').onchange=function(){if(this.files.length)upload([...this.files]);this.value=''};function commitSettings(){const m=active();if(!m)return;const mv=String($('mbo').value??'').trim();if(mv==='')delete st.mbo[m];else st.mbo[m]=N(mv);st.sched[m]=st.sched[m]||['',''];st.sched[m][0]=$('first').value||'';st.sched[m][1]=$('second').value||'';save();cards();window.dispatchEvent(new CustomEvent('sf-settings-committed',{detail:{month:m}}))}$('mbo').oninput=function(){this.dataset.sfDirty='1'};$('mbo').onchange=function(){this.dataset.sfDirty='';commitSettings()};$('mbo').onkeydown=function(e){if(e.key==='Enter'){e.preventDefault();this.blur()}};$('first').onchange=commitSettings;$('second').onchange=commitSettings;$('month').onchange=()=>{st.sel=null;sync();render()};$('groupTarget').onchange=groupTarget;$('groupMbo').oninput=function(){const g=$('groupTarget').value;if(!g)return;const latest=localStorage.salesSnapshot?.()||{};st.gmbo=JSON.parse(JSON.stringify(latest.gmbo||latest.groupMbo||st.gmbo));st.gmbo[active()]=st.gmbo[active()]||{};if(this.value==='')delete st.gmbo[active()][g];else st.gmbo[active()][g]=N(this.value);save('group');groupTarget()};document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{st.tab=b.dataset.tab;document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));b.classList.add('active');detail();compare()});window.addEventListener('sf-data-refreshed',e=>{st.up=Array.isArray(window.__SF_SHARED_UPLOADS)?[...window.__SF_SHARED_UPLOADS]:st.up;allCache=null;const prefer=e.detail?.month||latestMonth();rebuild(prefer);sync();render()});function startWithSeed() {
  const raw = window.SEED_DATA.dailyRecords;
  st.seed = raw.map(r => ({d:r.date, v:r.vendor||'', g:r.productGroup||'미분류', m:r.material||'미분류', a:N(r.amount)}));
  allCache=null;
@@ -569,7 +643,7 @@ function lastSharedDate(){const d=lastDateOf(window.__sfSharedMeta||{});return d
 function addStyle(){if($('#sharedV31Style'))return;const s=document.createElement('style');s.id='sharedV31Style';s.textContent=`.master-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}.master-btn{border:1px solid #31506b;background:#0b2237;color:#cfe4f4;border-radius:8px;padding:7px 10px;font-size:11px;font-weight:800;cursor:pointer}.master-btn.on{border-color:#4fd1c5;color:#4fd1c5;background:#0a2c32}.master-badge{font-size:11px;color:#91a9c1}.master-badge.on{color:#59d98e}.upload.locked{opacity:.62}.master-locked{opacity:.62;cursor:not-allowed}.master-only-note{display:block;margin-top:4px;font-size:9px;color:#ffb454}.sf-auth-modal{position:fixed;inset:0;z-index:100000;background:rgba(3,10,18,.72);display:flex;align-items:center;justify-content:center}.sf-auth-box{width:min(440px,calc(100vw - 28px));background:#0f2135;border:1px solid #31506b;border-radius:16px;padding:20px;box-shadow:0 18px 60px rgba(0,0,0,.45)}.sf-auth-box h3{margin:0 0 6px;font-size:17px}.sf-auth-box p{margin:0 0 14px;color:#91a9c1;font-size:11px;line-height:1.5}.sf-auth-box label{display:block;margin:10px 0;color:#b9cada;font-size:11px;font-weight:800}.sf-auth-box input{width:100%;margin-top:5px;padding:10px;border-radius:9px;border:1px solid #31506b;background:#071522;color:#eef6ff;font-size:14px}.sf-auth-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.sf-auth-actions button{padding:8px 12px;border-radius:8px;border:1px solid #31506b;background:#0b2237;color:#eef6ff;cursor:pointer}.sf-auth-actions .primary{border-color:#4fd1c5;color:#4fd1c5}.sf-auth-link{margin-top:10px;color:#91a9c1;font-size:10px;cursor:pointer;text-decoration:underline}`;document.head.appendChild(s)}
 function setControlLock(on){['mbo','first','second','groupMbo'].forEach(id=>{const el=$('#'+id);if(!el)return;el.disabled=!on;el.classList.toggle('master-locked',!on);const label=el.closest('label');if(label){let n=label.querySelector('.master-only-note');if(!on&&!n){n=document.createElement('span');n.className='master-only-note';n.textContent='마스터 모드에서만 수정 가능';label.appendChild(n)}else if(on&&n)n.remove()}})}
 function localState(){try{return JSON.parse(localStorage.getItem(STORE)||'{}')}catch(e){return{}}}function localClosed(){try{return JSON.parse(localStorage.getItem(CLOSE_KEY)||'{}')}catch(e){return{}}}
-function syncGroupMbo(){const m=$('#month')?.value||'',g=$('#groupTarget')?.value||'',input=$('#groupMbo');if(!input||!m)return;if(!g){input.value='';return}const z=localState(),v=(z.gmbo||z.groupMbo||{})?.[m]?.[g];input.value=v!=null&&String(v).trim()!==''&&Number.isFinite(Number(v))?String(v):''}
+function syncGroupMbo(){const m=$('#month')?.value||'',g=$('#groupTarget')?.value||'',input=$('#groupMbo');if(!input||!m)return;if(!g){input.value='';return}const z=localStorage.salesSnapshot?.()||localState(),v=(z.gmbo||z.groupMbo||{})?.[m]?.[g];input.value=v!=null&&String(v).trim()!==''&&Number.isFinite(Number(v))?String(v):''}
 const authHeaders=token=>{const h={Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};if(token)h.Authorization='Bearer '+token;return h};
 async function validateToken(token){const u=await reliability.requestJson('https://api.github.com/user',{headers:authHeaders(token),cache:'no-store'});await reliability.requestJson('https://api.github.com/repos/'+REPO,{headers:authHeaders(token),cache:'no-store'});return u.login}
 async function keyFromPin(pin,salt){const base=await crypto.subtle.importKey('raw',enc.encode(pin),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:180000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
@@ -643,7 +717,7 @@ function runSettingsPublish(){if(!window.__sfMasterToken)return;if(settingsPubli
 function scheduleSettingsPublish(delay=700){clearTimeout(settingsPublishTimer);settingsPublishTimer=setTimeout(()=>{const run=()=>runSettingsPublish();if(typeof requestIdleCallback==='function')requestIdleCallback(run,{timeout:1200});else setTimeout(run,0)},delay)}
 window.__sfScheduleSettingsPublish=scheduleSettingsPublish;
 function install(){addStyle();const panel=$('#status')?.parentElement;if(panel&&!$('#masterModeBtn')){const bar=document.createElement('div');bar.className='master-bar';bar.innerHTML='<button type="button" id="masterModeBtn" class="master-btn">마스터 모드</button><span id="masterBadge" class="master-badge">일반 조회 모드</span>';panel.appendChild(bar);$('#masterModeBtn').onclick=toggleMaster}setMaster(false);['mbo','first','second'].forEach(id=>{const el=$('#'+id);if(el&&!el.dataset.sharedSetting){el.dataset.sharedSetting='1';el.addEventListener('change',()=>{if(!window.__sfMasterToken)return;scheduleSettingsPublish(700)})}})}
-document.addEventListener('change',e=>{if(e.target?.id==='groupTarget'||e.target?.id==='month')syncGroupMbo()});window.addEventListener('sf-group-mbo-committed',()=>{if(!window.__sfMasterToken)return;scheduleSettingsPublish(700)});install();setTimeout(syncGroupMbo,700);setTimeout(syncGroupMbo,1600);
+document.addEventListener('change',e=>{if(e.target?.id==='groupTarget'||e.target?.id==='month')syncGroupMbo()});window.addEventListener('sf-group-mbo-committed',()=>{if(!window.__sfMasterToken)return;scheduleSettingsPublish(700)});install();syncGroupMbo();
 })();
 
 },
@@ -733,9 +807,14 @@ function cloneCard(c,key,label,sub){if(!c)return null;const x=c.cloneNode(true);
 function makeGapCard(key,label,value,sub,good){const c=document.createElement('div');c.className='card';c.dataset.kpiKey=key;c.innerHTML=`<div class="label">${label}</div><div class="value ${good?'good':'bad'}">${value}</div><div class="sub">${sub}</div>`;return c}
 let busy=false,queued=false,engineGapBasis=null;
 function text(el,value){if(!el)return false;const next=String(value);if(el.textContent===next)return false;el.textContent=next;return true}
-function gapCard(card,value,sub){if(!card)return false;const v=card.querySelector('.value');let changed=text(v,value==null?'계산 대기':value.toFixed(1)+'억');changed=text(card.querySelector('.sub')||card.querySelector('.sf-state-meta'),sub)||changed;if(v){v.classList.remove('good','bad','warn','info');v.classList.add(value==null?'info':value===0?'good':'bad')}return changed}
+const formatGap=value=>value>0&&value<.05?'<0.05억':value.toFixed(1)+'억';
+function gapCard(card,value,sub){if(!card)return false;const v=card.querySelector('.value');let changed=text(v,value==null?'계산 대기':formatGap(value));changed=text(card.querySelector('.sub')||card.querySelector('.sf-state-meta'),sub)||changed;if(v){v.classList.remove('good','bad','warn','info');v.classList.add(value==null?'info':value===0?'good':'bad')}return changed}
 function measures(m){
- const mbo=num(m.mbo.querySelector('.value')?.textContent),cur=num(m.current.querySelector('.value')?.textContent);
+ const value=window.__SF_FORECAST_V81;
+ const ready=value?.month===$('#month')?.value&&Number.isFinite(value?.mbo);
+ const displayMbo=num(m.mbo.querySelector('.value')?.textContent);
+ const mbo=ready&&displayMbo!=null?value.mbo/1e8:displayMbo;
+ const cur=ready?value.effectiveCurrent/1e8:num(m.current.querySelector('.value')?.textContent);
  const forecast=window.__SF_FORECAST_V81,month=$('#month')?.value;
  // The forecast engine owns collection/holiday/boundary calculations. Reuse its
  // completed result after its asynchronous update; this module only presents it.
@@ -747,7 +826,19 @@ function measures(m){
  if(m.paceBaseGap)engineGapBasis={key:basisKey,gap:num(m.paceBaseGap.querySelector('.value')?.textContent)};
  const baseGap=engineGapBasis?.key===basisKey?engineGapBasis.gap:null;
  const paceGap=hasForecast&&paceCurrent!=null?Math.max(0,target-paceCurrent):baseGap!=null?baseGap:target!=null&&cur!=null?Math.max(0,target-cur):null;
- return{mbo,cur,target,paceCurrent,mboGap,paceGap,mboRate:mbo&&cur!=null?(cur/mbo*100).toFixed(1)+'%':'-',paceRate:target&&paceCurrent!=null?window.SFSalesPace.formatRate(hasForecast?(forecast.paceRate??paceCurrent/target):paceCurrent/target):'-'};
+ return{mbo,cur,target,paceCurrent,mboGap,paceGap,mboRate:mbo&&cur!=null?window.SFSalesPace.formatRate(cur/mbo):'-',paceRate:target&&paceCurrent!=null?window.SFSalesPace.formatRate(hasForecast?(forecast.paceRate??paceCurrent/target):paceCurrent/target):'-'};
+}
+const cardIcons={
+ current:'M3 20h18 M6 16v-5 M12 16V4 M18 16V8',
+ forecast:'M3 17l6-6 4 4 8-10 M15 5h6v6',
+ paceRate:'M20.5 15a9 9 0 1 1-11-11.7 M16 12a4 4 0 1 1-4-4 M12 12l8-8 M16.5 3.5V7H20',
+ mboGap:'M4 5h16v14H4z M4 10h16 M9 15h6'
+};
+function decorate(cards){
+ for(const [key,path] of Object.entries(cardIcons)){
+  const card=cards[key];
+  if(card?.insertAdjacentHTML&&!card.querySelector('.sf-mini'))card.insertAdjacentHTML('beforeend','<svg class="sf-mini" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+path+'"/></svg>');
+ }
 }
 function apply(){
  if(busy)return;const cards=$('#cards');if(!cards)return;let m=cardMap();
@@ -757,17 +848,31 @@ function apply(){
  busy=true;
  try{
   const a=measures(m),{mbo,cur,target,paceCurrent,mboGap,paceGap,mboRate,paceRate}=a;let changed=false;
-  const mboSub=mboGap==null?'목표·실적 확인 후 계산':mboGap>0?'현재 누계 대비 부족액':'MBO 이상 달성';
+  const mboSub=mboGap==null?'목표·실적 확인 후 계산':mboGap>0?'월 목표 '+mbo.toFixed(1)+'억 기준':'MBO 이상 달성';
   const paceSub=paceGap==null?'기준 목표·실적 확인 후 계산':paceGap>0?'기준 누계 대비 부족액':'기준 이상 확보';
   if(fresh){
    const order = [
     cloneCard(m.current, 'current'), cloneCard(m.forecast, 'forecast'), cloneCard(m.paceRate, 'paceRate'),
-    makeGapCard('mboGap', 'MBO 부족액', mboGap==null?'계산 대기':mboGap.toFixed(1)+'억', mboSub, mboGap===0),
+    makeGapCard('mboGap', 'MBO 부족액', mboGap==null?'계산 대기':formatGap(mboGap), mboSub, mboGap===0),
     cloneCard(m.mbo, 'mbo'), cloneCard(m.mboRate, 'mboRate'), cloneCard(m.forecastRate, 'forecastRate'),
     cloneCard(m.paceTarget, 'paceTarget'),
-    makeGapCard('paceGap', '기준일 부족액', paceGap==null?'계산 대기':paceGap.toFixed(1)+'억', paceSub, paceGap===0),
+    makeGapCard('paceGap', '기준일 부족액', paceGap==null?'계산 대기':formatGap(paceGap), paceSub, paceGap===0),
    ];
-   cards.replaceChildren(...order);m=cardMap();changed=true;
+   cards.replaceChildren(...order);m=cardMap();decorate(m);changed=true;
+  }
+  if(window.__SF_FORECAST_V81?.month===$('#month')?.value&&Number.isFinite(window.__SF_FORECAST_V81?.mbo)){
+   const model=window.__SF_FORECAST_V81;
+   const sub=card=>card?.querySelector('.sub')||card?.querySelector('.sf-state-meta');
+   const actualSub=mbo>0?'월 목표의 '+mboRate:model.date;
+   changed=text(sub(m.current),actualSub)||changed;
+   for(const [key,amount] of [['current',model.effectiveCurrent],['forecast',model.forecast],['mboGap',Math.max(0,model.mbo-model.effectiveCurrent)]]){
+    const node=m[key]?.querySelector('.value');
+    if(node&&Number.isFinite(amount)&&(key!=='mboGap'||mbo>0)){const label=window.SFSalesPace.decimal(Math.round(amount),0)+'원';if(node.title!==label)node.title=label}
+   }
+   const delta=(model.forecast-model.mbo)/1e8;
+   const deltaLabel=Math.abs(delta)<.05&&delta!==0?'0.05억 미만':Math.abs(delta).toFixed(1)+'억';
+   if(mbo>0)changed=text(sub(m.forecast),delta===0?'월 목표 일치':'목표 대비 '+deltaLabel+(delta>0?' 초과':' 부족'))||changed;
+   if(model.boundary?.finalized&&!window.__SF_UI_TEXT?.['kpi.forecast'])changed=text(m.forecast.querySelector('.label'),'마감 실적')||changed;
   }
   changed=gapCard(m.mboGap,mboGap,mboSub)||changed;changed=gapCard(m.paceGap,paceGap,paceSub)||changed;
   const pace = m.paceRate;
@@ -778,22 +883,21 @@ function apply(){
     const above = rate.classList.contains('good');
     pace.dataset.pace = comparable ? (above ? 'above' : 'below') : 'unknown';
     const comparison = !comparable ? '비교 기준 대기' : above ? '기준 이상' : '기준 미달';
-    const adjusted = paceCurrent != null && cur != null && Math.abs(paceCurrent-cur) > .05;
-    changed = text(pace.querySelector('.sub'), comparable ? comparison+' · '+(adjusted?'보정':'실제')+' 누계 ÷ 기준일 목표' : comparison) || changed;
+    changed = text(pace.querySelector('.sub')||pace.querySelector('.sf-state-meta'), comparable ? comparison+' · 목표 '+target.toFixed(1)+'억' : comparison) || changed;
   }
   let sum=$('#kpiFlowSummary');if(!sum){sum=document.createElement('section');sum.id='kpiFlowSummary';sum.className='panel kpi-flow-summary';cards.insertAdjacentElement('afterend',sum);changed=true}
   const signature=JSON.stringify(a);
   if(sum.dataset.kpiSignature!==signature){
    sum.dataset.kpiSignature=signature;
    const adjusted=paceCurrent!=null&&cur!=null&&Math.abs(paceCurrent-cur)>.05;
-   sum.innerHTML=`<div class="kpi-flow-row"><span class="kpi-flow-title">MBO 기준</span><span class="kpi-flow-main">${mbo==null?'-':mbo.toFixed(1)+'억'} → 현재 ${cur==null?'-':cur.toFixed(1)+'억'} → <strong>${mboRate}</strong></span><span class="kpi-flow-gap">부족액 <strong>${mboGap==null?'-':mboGap.toFixed(1)+'억'}</strong></span></div><div class="kpi-flow-row"><span class="kpi-flow-title">기준일 목표</span><span class="kpi-flow-main">${target==null?'-':target.toFixed(1)+'억'} → ${adjusted?'보정 누계':'현재'} ${paceCurrent==null?'-':paceCurrent.toFixed(1)+'억'} → <strong>${paceRate}</strong></span><span class="kpi-flow-gap">부족액 <strong>${paceGap==null?'-':paceGap.toFixed(1)+'억'}</strong></span></div>`;
+   sum.innerHTML=`<div class="kpi-flow-row"><span class="kpi-flow-title">MBO 기준</span><span class="kpi-flow-main">${mbo==null?'-':mbo.toFixed(1)+'억'} → 현재 ${cur==null?'-':cur.toFixed(1)+'억'} → <strong>${mboRate}</strong></span><span class="kpi-flow-gap">부족액 <strong>${mboGap==null?'-':formatGap(mboGap)}</strong></span></div><div class="kpi-flow-row"><span class="kpi-flow-title">기준일 목표</span><span class="kpi-flow-main">${target==null?'-':target.toFixed(1)+'억'} → ${adjusted?'보정 누계':'현재'} ${paceCurrent==null?'-':paceCurrent.toFixed(1)+'억'} → <strong>${paceRate}</strong></span><span class="kpi-flow-gap">부족액 <strong>${paceGap==null?'-':formatGap(paceGap)}</strong></span></div>`;
    changed=true;
   }
   const oldHelp=sum.nextElementSibling;if(oldHelp?.querySelector?.('.help'))oldHelp.style.display='none';
   if(changed)window.dispatchEvent(new Event('sf-kpi-layout-updated'));
  }finally{busy=false}
 }
-function schedule(){if(queued)return;queued=true;setTimeout(()=>{queued=false;apply()},0)}
+function schedule(){if(queued)return;queued=true;const enqueue=typeof queueMicrotask==='function'?queueMicrotask:setTimeout;enqueue(()=>{queued=false;apply()})}
 const detailToggle = $('#sfKpiDetails');
 if (detailToggle) detailToggle.addEventListener('click', () => {
  const open = detailToggle.getAttribute('aria-expanded') !== 'true';
@@ -806,19 +910,20 @@ window.addEventListener('sf-master-mode-change', event => {
  if (settings && event.detail?.on) settings.open = true;
 });
 addStyle();const obs=new MutationObserver(schedule);const start=()=>{const c=$('#cards');if(c){obs.observe(c,{childList:true,subtree:true,characterData:true});apply()}else setTimeout(start,100)};
-start();document.addEventListener('change',e=>{if(e.target?.id==='month')setTimeout(apply,30)});window.addEventListener('sf-settings-committed',()=>setTimeout(apply,30));
+start();window.addEventListener('sf-forecast-updated',schedule);
 })();
 
 },
 "upper-history-v39.js": function () {
 (()=>{'use strict';
-const $=s=>document.querySelector(s),N=v=>Number(v||0),W=v=>(N(v)/1e8).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:1}),X=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=s=>document.querySelector(s),N=v=>Number(v||0),W=v=>window.SFSalesPace.decimal(N(v)/1e8),X=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const KEY=[['수도권2,3','백제약품영등포지점'],['경남','백제약품(주)영남본부'],['충청','대전백제약품'],['강원','백제약품(주)원주지점'],['수도권1','(주)인천약품'],['수도권4,부산','(주)복산나이스'],['전라','유진약품(주)'],['대구','아이팜코리아(주)']],KN=KEY.map(x=>x[1]),BK=KEY.slice(0,4).map(x=>x[1]);
 let upperVendor='',busy=false,lastViewMonth='';
 function style(){if($('#upperHistoryV39Style'))return;const s=document.createElement('style');s.id='upperHistoryV39Style';s.textContent=`#vendorTable.v39-history th,#vendorTable.v39-history td{padding:8px 9px}#vendorTable.v39-history th:not(:first-child):not(:nth-child(2)),#vendorTable.v39-history td:not(:first-child):not(:nth-child(2)){text-align:right}.v39-current{background:linear-gradient(180deg,rgba(34,211,238,.13),rgba(20,184,166,.09))!important;color:#D5FFF8!important;border-left:2px solid rgba(34,211,238,.72)!important;border-right:2px solid rgba(34,211,238,.72)!important;font-size:13.2px!important;font-weight:950!important;letter-spacing:.01em!important;text-shadow:0 1px 0 #06131f,0 0 10px rgba(45,212,191,.20)!important}.v39-current-head{background:linear-gradient(180deg,#15364d,#123047)!important;color:#DDFBFF!important;border-left:2px solid rgba(34,211,238,.82)!important;border-right:2px solid rgba(34,211,238,.82)!important;border-top:2px solid rgba(34,211,238,.82)!important;font-weight:950!important;box-shadow:inset 0 0 0 1px rgba(125,211,252,.08)!important}.v39-overview .v39-current{border-bottom:2px solid rgba(34,211,238,.92)!important;background:linear-gradient(180deg,#15506b,#0f4058)!important;color:#E7FFFC!important}.v39-overview td{background:linear-gradient(90deg,#164e6e,#0e334d)!important;border-top:2px solid #4fd1c5!important;border-bottom:2px solid #4fd1c5!important;font-weight:900!important}.v39-click{cursor:pointer}.v39-click:hover td{background:rgba(79,209,197,.08)}.v39-selected td{background:rgba(79,209,197,.11)!important}.v39-cta{display:inline-flex;align-items:center;padding:6px 10px;border-radius:999px;background:#4fd1c5;color:#062033;font-size:10px;font-weight:900}.v39-month-note{color:#91a9c1;font-size:11px}.v39-pos{color:#59d98e!important}.v39-neg{color:#ff7285!important}.v39-rate-good{color:#59d98e!important}.v39-rate-bad{color:#ff7285!important}.sf-ratebar{position:relative;display:inline-flex;justify-content:flex-end;align-items:center;min-width:78px;height:20px;padding:0 6px;border-radius:6px;overflow:hidden;background:rgba(148,163,184,.08)}.sf-ratebar i{position:absolute;inset:0 auto 0 0;width:var(--rate);opacity:.18}.v39-rate-good .sf-ratebar i{background:#34D399}.v39-rate-bad .sf-ratebar i{background:#FB7185}.v39-rate-neutral{color:#9CAFC3!important}.v39-rate-neutral .sf-ratebar{background:rgba(148,163,184,.06)}#vendorTable.v39-history td.v39-rate-good,#vendorTable.v39-history tr.subtotal td.v39-rate-good,#vendorTable.v39-history tr.v39-overview td.v39-rate-good{color:#59d98e!important}#vendorTable.v39-history td.v39-rate-bad,#vendorTable.v39-history tr.subtotal td.v39-rate-bad,#vendorTable.v39-history tr.v39-overview td.v39-rate-bad{color:#ff7285!important}#vendorTable.v39-history td.v39-rate-neutral,#vendorTable.v39-history tr.subtotal td.v39-rate-neutral,#vendorTable.v39-history tr.v39-overview td.v39-rate-neutral{color:#9CAFC3!important}#vendorTable.v39-history td.v39-pos{color:#59d98e!important}#vendorTable.v39-history td.v39-neg{color:#ff7285!important}.v39-comparison{white-space:nowrap}.v39-benchmark{color:#C2DAE7!important;font-weight:800!important}.sf-ratebar b{position:relative;z-index:1;font-size:10px}.v39-history{min-width:var(--v39-min-width,1280px)}.v39-scroll-note{display:inline-flex;align-items:center;gap:4px;margin-left:6px;padding:2px 6px;border:1px solid rgba(148,163,184,.18);border-radius:999px;color:#9fb2c5;background:rgba(15,23,42,.26);font-size:9.5px;font-weight:800;white-space:nowrap}`;document.head.appendChild(s)}
 const emptyRows=[];
 let dataCache=null, savedText, savedState={};
 function state(){
+ if(localStorage.salesSnapshot)return localStorage.salesSnapshot();
  try{
   const text=localStorage.getItem('sales_forecast_v16')||localStorage.getItem('sales_forecast_v15')||'{}';
   if(text!==savedText){savedState=JSON.parse(text)||{};savedText=text}
@@ -882,25 +987,27 @@ function metrics(v,cur,hist,show,pace=paceContext(cur,hist),totals=data(state())
 const displayedEok=v=>Math.sign(v)*Math.round(Math.abs(v)/1e7)/10;
 function signed(v){if(v==null)return '—';const q=displayedEok(v);return q===0?'0.0':(q>0?'+':'')+W(v)}
 function deltaTone(v){if(v==null)return 'v39-rate-neutral';const q=displayedEok(v);return q===0?'v39-rate-neutral':q>0?'v39-pos':'v39-neg'}
+const moneyCell=(amount,cls='',text=amount==null?'—':W(amount))=>
+ `<td${cls?' class="'+cls+'"':''} data-sf-amount-won="${amount??''}">${text}</td>`;
 function comparisonCells(x){
  const title=x.expected==null?'비교 가능한 기준일 정보가 없습니다.':x.expected>0?'진행월 누계 ÷ 과거 확정월 동일 수금 진행위치 평균 누계':'동일 진행위치 과거 매출이 없어 달성률을 판정하지 않습니다.';
- return`<td class="v39-benchmark">${x.expected==null?'—':W(x.expected)}</td><td class="${deltaTone(x.prevDiff)} v39-comparison">${signed(x.prevDiff)}</td><td class="${deltaTone(x.avgDiff)} v39-comparison">${signed(x.avgDiff)}</td>${window.SFSalesPace.cell(x.rate,'vendor',title)}`;
+ return`${moneyCell(x.expected,'v39-benchmark')}${moneyCell(x.prevDiff,deltaTone(x.prevDiff)+' v39-comparison',signed(x.prevDiff))}${moneyCell(x.avgDiff,deltaTone(x.avgDiff)+' v39-comparison',signed(x.avgDiff))}${window.SFSalesPace.cell(x.rate,'vendor',title)}`;
 }
-function row(region,v,cur,hist,show,pace,totals,cls=''){const x=metrics(v,cur,hist,show,pace,totals),sel=upperVendor===v?' v39-selected':'';return`<tr class="${cls}v39-click${sel}" data-v39="${X(v)}"><td>${X(region)}</td><td><button type="button" class="sf-vendor-drill" aria-pressed="${upperVendor===v}">${X(v)}</button></td>${show.map(m=>`<td>${W(x.months[m])}</td>`).join('')}<td>${W(x.avg)}</td><td class="v39-current">${W(x.now)}</td>${comparisonCells(x)}</tr>`}
+function row(region,v,cur,hist,show,pace,totals,cls=''){const x=metrics(v,cur,hist,show,pace,totals),sel=upperVendor===v?' v39-selected':'';return`<tr class="${cls}v39-click${sel}" data-v39="${X(v)}"><td>${X(region)}</td><td><button type="button" class="sf-vendor-drill" aria-pressed="${upperVendor===v}">${X(v)}</button></td>${show.map(m=>moneyCell(x.months[m])).join('')}${moneyCell(x.avg)}${moneyCell(x.now,'v39-current')}${comparisonCells(x)}</tr>`}
 function renderVendor(){
  const t=$('#vendorTable'),cur=active();if(!t||!cur)return;const settings=state(),d=data(settings),hist=d.months.filter(m=>m<cur),show=hist;if(!hist.length&&!d.byMonth[cur])return;
  const pace=paceContext(cur,hist,settings,d);let body='';
  KEY.forEach((kv,i)=>{body+=row(kv[0],kv[1],cur,hist,show,pace,d.vendor);if(i===3)body+=row('백제약품 전체 합계','백제약품 전체 합계',cur,hist,show,pace,d.vendor,'subtotal ')});
  body+=row('권역 외 업체','권역 외 업체',cur,hist,show,pace,d.vendor,'subtotal ');
  const total=metrics('',cur,hist,show,pace,d.vendor);
- body+=`<tr class="v39-overview" data-v39-reset="1"><td>총합계</td><td><button type="button" class="v39-cta">전체 업체 보기</button></td>${show.map(m=>`<td>${W(total.months[m])}</td>`).join('')}<td>${W(total.avg)}</td><td class="v39-current">${W(total.now)}</td>${comparisonCells(total)}</tr>`;
+ body+=`<tr class="v39-overview" data-v39-reset="1"><td>총합계</td><td><button type="button" class="v39-cta">전체 업체 보기</button></td>${show.map(m=>moneyCell(total.months[m])).join('')}${moneyCell(total.avg)}${moneyCell(total.now,'v39-current')}${comparisonCells(total)}</tr>`;
  t.classList.add('v39-history');t.dataset.v39=cur;
  t.style.setProperty('--v39-min-width',Math.max(1350,850+show.length*88)+'px');
  const mm=String(Number(cur.slice(5,7)))+'월',dateLabel=pace.asOf?pace.asOf.replaceAll('-','.'):'확인 필요';
  t.innerHTML=`<thead><tr><th>권역</th><th>업체</th>${show.map(m=>`<th>${m.slice(2).replace('-','.')}</th>`).join('')}<th>확정월 평균</th><th class="v39-current-head">${mm} 누계</th><th>기준일 기대 누계</th><th>전월 동일시점 대비 증감</th><th>확정월 동일시점 대비 증감</th><th>기준일 대비 매출률</th></tr></thead><tbody>${body}</tbody>`;
  const p=t.closest('section.panel')?.querySelector('.head p'),range=show.length?(show[0].slice(2).replace('-','.')+'~'+show.at(-1).slice(2).replace('-','.')):'-';
- if(p)p.innerHTML=`업체 클릭 → 2단계 제품군 · <span class="v39-month-note">기준일 ${dateLabel}(업로드 기준) · 확정월 ${range} · 동일 수금 진행위치 누계 평균 대비 100% 이상 초록 / 미만 빨강 · 확정월 평균은 월 전체 실적</span>${show.length>5?'<span class="v39-scroll-note">← 좌우 스크롤로 이전월 확인 →</span>':''}`;
- const box=t.closest('.table');if(box&&lastViewMonth!==cur){lastViewMonth=cur;requestAnimationFrame(()=>{box.scrollLeft=box.scrollWidth})}
+ if(p)p.innerHTML=`업체 클릭 → 2단계 제품군 · <span class="v39-month-note">기준일 ${dateLabel}(업로드 기준) · 확정월 ${range} · 매출률은 과거 같은 수금 시점의 평균 누계와 비교합니다. 상단 달성률은 월 MBO가 기준입니다. · 확정월 평균은 월 전체 실적</span>${show.length>5?'<span class="v39-scroll-note">← 좌우 스크롤로 이전월 확인 →</span>':''}`;
+ const box=t.closest('.table');if(box&&lastViewMonth!==cur){lastViewMonth=cur;window.SFSalesPace.showRecent(box)}
  window.__SF_VENDOR_PACE_META={asOf:pace.asOf,range};window.dispatchEvent(new CustomEvent('sf-vendor-table-rendered',{detail:{month:cur,asOf:pace.asOf}}))
 }
 window.__sfVendorPaceContext=paceContext;
@@ -908,35 +1015,66 @@ window.__sfVendorPaceMetrics=metrics;
 
 function render(){if(busy)return;busy=true;try{style();renderVendor();window.__SF_UPPER_VENDOR=upperVendor}finally{busy=false}}
 document.addEventListener('click',e=>{if(e.target.closest('.v67-close-btn,[data-v67-close]'))return;const r=e.target.closest('#vendorTable [data-v39]');if(r){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();upperVendor=r.dataset.v39;render();window.dispatchEvent(new CustomEvent('sf-vendor-scope-change',{detail:{vendor:upperVendor}}));return}const reset=e.target.closest('#vendorTable [data-v39-reset]');if(reset){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();upperVendor='';render();window.dispatchEvent(new CustomEvent('sf-vendor-scope-change',{detail:{vendor:''}}))}},true);
-document.addEventListener('change',e=>{if(e.target?.id==='month')setTimeout(render,20)});
-window.addEventListener('sf-core-ready',()=>setTimeout(render,60));
+document.addEventListener('change',e=>{if(e.target?.id==='month')render()});
+window.addEventListener('sf-core-ready',render);
+window.addEventListener('sf-settings-committed',render);
 window.addEventListener('sf-radar-vendor-select',e=>{upperVendor=e.detail?.vendor||'';render();window.dispatchEvent(new CustomEvent('sf-vendor-scope-change',{detail:{vendor:upperVendor}}))});
-window.addEventListener('sf-data-refreshed',()=>{dataCache=null;paceCache=null;paceSig='';setTimeout(render,20)});
-setTimeout(render,650);
+window.addEventListener('sf-data-refreshed',()=>{dataCache=null;paceCache=null;paceSig='';render()});
+
 })();
 },
 "vendor-mbo-gap-v43.js": function () {
 (()=>{'use strict';
-const $=s=>document.querySelector(s),N=v=>Number(v||0),W=v=>(N(v)/1e8).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:1}),ALL='__ALL_PRODUCTS__',CLOSE_KEY='sales_forecast_vendor_closed_v66';
+const $=s=>document.querySelector(s),N=v=>Number(v||0),W=v=>window.SFSalesPace.decimal(N(v)/1e8),ALL='__ALL_PRODUCTS__',CLOSE_KEY='sales_forecast_vendor_closed_v66';
 const KEY=['백제약품영등포지점','백제약품(주)영남본부','대전백제약품','백제약품(주)원주지점','(주)인천약품','(주)복산나이스','유진약품(주)','아이팜코리아(주)'],BK=KEY.slice(0,4),OUT='권역 외 업체',ALL_BUCKETS=[...KEY,OUT];
-let busy=false,timer=null,rowsCache=null,rowsSig='';
-function stored(){try{const z=JSON.parse(localStorage.getItem('sales_forecast_v16')||localStorage.getItem('sales_forecast_v15')||'{}');return z.up||z.uploadRows||z.uploads||[]}catch(e){return window.__SF_SHARED_UPLOADS||[]}}
-function seed(){return (window.SEED_DATA?.dailyRecords||[]).map(r=>({d:r.date,v:r.vendor||'',a:N(r.amount)}))}
-function allRows(){const up=stored(),sig=`${up.length}|${up.at(-1)?.d||up.at(-1)?.date||''}|${window.SEED_DATA?.dailyRecords?.length||0}`;if(rowsCache&&rowsSig===sig)return rowsCache;const u=up.map(r=>({d:r.d||r.date,v:r.v||r.vendor||'',a:N(r.a??r.amount)})),rep=new Set(u.map(r=>r.d));rowsCache=seed().filter(r=>!rep.has(r.d)).concat(u);rowsSig=sig;return rowsCache}
-function bucket(v){return KEY.includes(v)?v:OUT}
+let busy=false,timer=null,bucketCache;
 function active(){return $('#month')?.value||''}
-function monthlyFrom(rows,month){const mp={};ALL_BUCKETS.forEach(v=>mp[v]=0);rows.forEach(r=>{if(r.d?.slice(0,7)!==month)return;const b=bucket(r.v);mp[b]=(mp[b]||0)+N(r.a)});return mp}
-function sharesFrom(rows,cur){const months=[...new Set(rows.map(r=>r.d?.slice(0,7)).filter(m=>m&&m<cur))].sort(),sum={},cnt={};ALL_BUCKETS.forEach(v=>{sum[v]=0;cnt[v]=0});months.forEach(m=>{const mp=monthlyFrom(rows,m),tot=Object.values(mp).reduce((s,a)=>s+N(a),0);if(!tot)return;ALL_BUCKETS.forEach(v=>{sum[v]+=N(mp[v])/tot;cnt[v]++})});const out={};ALL_BUCKETS.forEach(v=>out[v]=cnt[v]?sum[v]/cnt[v]:0);const tot=Object.values(out).reduce((s,a)=>s+a,0)||1;ALL_BUCKETS.forEach(v=>out[v]/=tot);return{out,months}}
+function vendorTotals(){
+ const state=localStorage.salesSnapshot?.()||JSON.parse(localStorage.getItem('sales_forecast_v16')||localStorage.getItem('sales_forecast_v15')||'{}');
+ const up=state.up||state.uploadRows||state.uploads||window.__SF_SHARED_UPLOADS||[],seed=window.SEED_DATA?.dailyRecords||[];
+ if(bucketCache?.seed===seed&&bucketCache.up===up)return bucketCache.totals;
+ const totals=new Map(),replaced=new Set(up.map(r=>r.d||r.date));
+ function add(row){
+  const month=(row.d||row.date||'').slice(0,7),v=row.v||row.vendor;
+  if(!totals.has(month))totals.set(month,Object.fromEntries(ALL_BUCKETS.map(k=>[k,0])));
+  totals.get(month)[KEY.includes(v)?v:OUT]+=N(row.a??row.amount);
+ }
+ for(const r of seed)if(!replaced.has(r.date))add(r);
+ for(const r of up)add(r);
+ bucketCache={seed,up,totals};return totals;
+}
+function sharesFrom(totals,cur){
+ const out=Object.fromEntries(ALL_BUCKETS.map(k=>[k,0]));
+ for(const [month,mp] of totals){
+  if(month>=cur)continue;
+  const total=Object.values(mp).reduce((s,v)=>s+v,0);
+  if(total>0)for(const v of ALL_BUCKETS)out[v]+=mp[v]/total;
+ }
+ const weight=Object.values(out).reduce((s,v)=>s+v,0)||1;
+ for(const v of ALL_BUCKETS)out[v]/=weight;
+ return {out};
+}
 function closeState(){let local={};try{local=JSON.parse(localStorage.getItem(CLOSE_KEY)||'{}')}catch(e){}const shared=window.__SF_SHARED_CLOSED;return shared&&typeof shared==='object'?{...local,...shared}:local}
 function closedSet(){return new Set(closeState()[active()]||[])}
 function removeAllProductOption(){const sel=$('#groupTarget');if(!sel)return;const opt=sel.querySelector(`option[value="${ALL}"]`);if(opt){const was=sel.value===ALL;opt.remove();if(was){sel.selectedIndex=0;sel.dispatchEvent(new Event('change',{bubbles:true}))}}}
 function rowVendor(tr){if(tr.dataset.v39)return tr.dataset.v39;const t0=tr.cells?.[0]?.textContent?.replace('마감 완료','').trim(),t1=tr.cells?.[1]?.textContent?.replace('마감 완료','').trim();if(t0==='백제약품 전체 합계')return'백제약품 전체 합계';if(t0===OUT)return OUT;if(t0==='총합계')return'총합계';return t1||''}
 function ensureStyle(){if($('#vendorCloseV66Style'))return;const s=document.createElement('style');s.id='vendorCloseV66Style';s.textContent=`#vendorTable tbody tr.v66-closed td{opacity:.62;background:rgba(120,135,150,.07)!important}#vendorTable tbody tr.v66-closed td:first-child,#vendorTable tbody tr.v66-closed td:nth-child(2),#vendorTable tbody tr.v66-closed td[data-v67-close]{opacity:1}.v66-close-badge{display:inline-block;margin-left:6px;padding:2px 6px;border-radius:999px;border:1px solid #738397;background:rgba(115,131,151,.16);color:#c7d2df;font-size:9px;font-weight:900;white-space:nowrap}`;document.head.appendChild(s)}
-function allocateGap(overallGap,mbo,mp,h,closed){const result={};KEY.forEach(v=>result[v]=0);if(!mbo||overallGap<=0)return result;const open=KEY.filter(v=>!closed.has(v));if(!open.length)return result;const openShare=open.reduce((s,v)=>s+N(h.out[v]),0)||1,rawNeed={};open.forEach(v=>{const normalizedShare=N(h.out[v])/openShare;rawNeed[v]=Math.max(0,mbo*normalizedShare-N(mp[v]))});let weightTotal=open.reduce((s,v)=>s+N(rawNeed[v]),0);if(weightTotal<=0){open.forEach(v=>rawNeed[v]=N(h.out[v])/openShare);weightTotal=open.reduce((s,v)=>s+N(rawNeed[v]),0)||1}const unit=1e7,totalUnits=Math.max(0,Math.round(overallGap/unit));let remain=totalUnits;open.forEach((v,i)=>{let units;if(i===open.length-1)units=remain;else{units=Math.max(0,Math.round(totalUnits*(N(rawNeed[v])/weightTotal)));units=Math.min(units,remain);remain-=units}result[v]=units*unit});return result}
+function allocateGap(overallGap,mbo,mp,h,closed){
+ const open=KEY.filter(v=>!closed.has(v)),weight=v=>Math.max(0,N(h.out[v]));
+ const sum=open.reduce((s,v)=>s+weight(v),0),needs={};
+ for(const v of open){
+  const share=sum?weight(v)/sum:1/open.length;
+  needs[v]=Math.max(0,mbo*share-N(mp[v]));
+ }
+ const weights=open.some(v=>needs[v]>0)?needs:h.out;
+ return window.SFSalesPace.allocateWon(overallGap,open,weights);
+}
 function decorateClosed(table,closed){table.querySelectorAll('tbody tr').forEach(tr=>{const v=rowVendor(tr),is=KEY.includes(v)&&closed.has(v);tr.classList.toggle('v66-closed',is);tr.querySelectorAll('.v66-close-badge').forEach(x=>x.remove());if(is){const cell=tr.cells?.[1]||tr.cells?.[0];if(cell){const b=document.createElement('span');b.className='v66-close-badge';b.textContent='마감 완료';cell.appendChild(b)}}})}
-function apply(){if(busy)return;const table=$('#vendorTable'),cur=active();if(!table||!cur||!table.tHead)return;busy=true;try{ensureStyle();removeAllProductOption();const rows=allRows(),mbo=N($('#mbo')?.value)*1e8,mp=monthlyFrom(rows,cur),h=sharesFrom(rows,cur),curTotal=Object.values(mp).reduce((s,a)=>s+N(a),0),overallGap=mbo?Math.max(0,mbo-curTotal):null,closed=closedSet(),allocated=mbo?allocateGap(overallGap,mbo,mp,h,closed):{};const head=table.querySelector('thead tr');if(!head)return;let gapHead=head.querySelector('th[data-v43-gap]');if(!gapHead){gapHead=document.createElement('th');gapHead.dataset.v43Gap='1';head.appendChild(gapHead)}gapHead.textContent='MBO 대비 부족액';gapHead.title='전체 MBO Gap을 마감 완료되지 않은 관리업체에만 재배분합니다.';table.querySelectorAll('tbody tr').forEach(tr=>{let td=tr.querySelector('td[data-v43-gap]');if(!td){td=document.createElement('td');td.dataset.v43Gap='1';tr.appendChild(td)}const v=rowVendor(tr);let gap=null,title='';if(mbo){if(v==='총합계'){gap=Math.round(N(overallGap)/1e7)*1e7;title=`전체 MBO ${W(mbo)}억 - 현재 총누계 ${W(curTotal)}억`}else if(v==='백제약품 전체 합계'){gap=BK.reduce((s,x)=>s+N(allocated[x]),0);title='4개 백제약품 중 미마감 업체에 배분된 부족액 합계'}else if(v===OUT){gap=0;title='권역 외 업체는 컨트롤 대상이 아니므로 부족액 0.0억'}else if(KEY.includes(v)){gap=closed.has(v)?0:N(allocated[v]);title=closed.has(v)?'마감 완료 업체: 추가 매출 배분 제외':`전체 Gap ${W(overallGap)}억 중 미마감 업체에 재배분된 부족액`}}td.textContent=gap==null?'-':W(gap);td.classList.toggle('bad',gap!=null&&gap>0);td.classList.toggle('good',gap===0);td.title=title});decorateClosed(table,closed);const p=table.closest('section.panel')?.querySelector('.head p');if(p){const pace=window.__SF_VENDOR_PACE_META||{},asOf=pace.asOf||'확인 필요',range=pace.range||'-';p.innerHTML=`기준일 ${asOf} · 확정월 ${range} 동일 수금 진행위치 대비 매출률(100% 이상 초록 / 미만 빨강) · <span class="v39-month-note">MBO 부족액은 별도 목표 대비 실적 기준으로 미마감 업체에 배분</span>`;}window.dispatchEvent(new Event('sf-vendor-gap-updated'))}finally{busy=false}}
+function apply(){if(busy)return;const table=$('#vendorTable'),cur=active();if(!table||!cur||!table.tHead)return;busy=true;try{ensureStyle();removeAllProductOption();const rows=vendorTotals(),mbo=N($('#mbo')?.value)*1e8,mp=rows.get(cur)||{},h=sharesFrom(rows,cur),curTotal=Object.values(mp).reduce((s,a)=>s+N(a),0),overallGap=mbo?Math.max(0,mbo-curTotal):null,closed=closedSet(),allocated=mbo?allocateGap(overallGap,mbo,mp,h,closed):{};const head=table.querySelector('thead tr');if(!head)return;let gapHead=head.querySelector('th[data-v43-gap]');if(!gapHead){gapHead=document.createElement('th');gapHead.dataset.v43Gap='1';head.appendChild(gapHead)}gapHead.textContent='MBO 대비 부족액';gapHead.title='전체 MBO Gap을 마감 완료되지 않은 관리업체에만 재배분합니다.';table.querySelectorAll('tbody tr').forEach(tr=>{let td=tr.querySelector('td[data-v43-gap]');if(!td){td=document.createElement('td');td.dataset.v43Gap='1';tr.appendChild(td)}const v=rowVendor(tr);let gap=null,title='';if(mbo){if(v==='총합계'){gap=Math.round(N(overallGap));title=`전체 MBO ${W(mbo)}억 - 현재 총누계 ${W(curTotal)}억`}else if(v==='백제약품 전체 합계'){gap=BK.reduce((s,x)=>s+N(allocated[x]),0);title='4개 백제약품 중 미마감 업체에 배분된 부족액 합계'}else if(v===OUT){gap=0;title='권역 외 업체는 컨트롤 대상이 아니므로 부족액 0.0억'}else if(KEY.includes(v)){gap=closed.has(v)?0:N(allocated[v]);title=closed.has(v)?'마감 완료 업체: 추가 매출 배분 제외':`전체 Gap ${W(overallGap)}억 중 미마감 업체에 재배분된 부족액`}}td.dataset.sfAmountWon=gap??'';td.textContent=gap==null?'-':W(gap);td.classList.toggle('bad',gap!=null&&gap>0);td.classList.toggle('good',gap===0);td.title=title});decorateClosed(table,closed);const p=table.closest('section.panel')?.querySelector('.head p');if(p){const pace=window.__SF_VENDOR_PACE_META||{},asOf=pace.asOf||'확인 필요',range=pace.range||'-';p.innerHTML=`기준일 ${asOf} · 매출률은 ${range} 같은 수금 시점의 평균 누계와 비교합니다. <span class="v39-month-note">상단 달성률은 월 MBO 기준이며, 부족액은 미마감 업체에 배분합니다.</span>`;}window.dispatchEvent(new Event('sf-vendor-gap-updated'))}finally{busy=false}}
 function schedule(delay=0){clearTimeout(timer);timer=setTimeout(apply,delay)}
-window.addEventListener('sf-vendor-table-rendered',()=>schedule(0));window.addEventListener('sf-vendor-close-change',()=>schedule(0));window.addEventListener('sf-settings-committed',()=>{rowsCache=null;schedule(20)});document.addEventListener('change',e=>{if(e.target?.id==='month'){rowsCache=null;schedule(20)}});setTimeout(apply,400);
+window.addEventListener('sf-vendor-table-rendered',()=>schedule());
+window.addEventListener('sf-vendor-close-change',()=>schedule());
+window.addEventListener('sf-data-refreshed',()=>{bucketCache=null;schedule()});
 })();
 },
 "vendor-close-ui-v67.js": function () {
@@ -953,7 +1091,7 @@ function install(){if(busy)return;const t=$('#vendorTable');if(!t?.tHead?.rows?.
 async function publishCurrent(){if(!master||saving||typeof window.__sfPublishVendorClosed!=='function')return;const generation=window.__sfMasterGeneration;saving=true;install();try{await window.__sfPublishVendorClosed()}catch(err){if(generation!==window.__sfMasterGeneration||err.name==='AbortError')return;const st=$('#status');if(st)st.textContent='마감 상태 공용 저장 오류: '+err.message}finally{if(generation===window.__sfMasterGeneration){saving=false;install()}}}
 async function toggle(b){if(!master||saving)return;const v=b.dataset.v67Vendor;if(!KEY.includes(v))return;const generation=window.__sfMasterGeneration,targetMonth=month(),before=closed(),after=new Set(before);after.has(v)?after.delete(v):after.add(v);save(after);install();window.dispatchEvent(new CustomEvent('sf-vendor-close-change',{detail:{month:month(),vendor:v,closed:after.has(v)}}));saving=true;install();try{if(typeof window.__sfPublishVendorClosed!=='function')throw new Error('공용 저장 기능을 불러오지 못했습니다.');await window.__sfPublishVendorClosed();if(generation!==window.__sfMasterGeneration)return;saving=false;install()}catch(err){if(generation!==window.__sfMasterGeneration||err.name==='AbortError')return;save(before,targetMonth);saving=false;install();window.dispatchEvent(new CustomEvent('sf-vendor-close-change',{detail:{month:targetMonth,vendor:v,closed:before.has(v)}}));const st=$('#status');if(st)st.textContent='마감 상태 저장 오류: '+err.message}}
 document.addEventListener('click',e=>{const b=e.target.closest('.v67-close-btn');if(!b)return;e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();toggle(b)},true);
-window.addEventListener('sf-vendor-table-rendered',install);window.addEventListener('sf-master-mode-change',e=>{master=!!e.detail?.on;saving=false;install();if(master&&!(window.__sfSharedMeta&&Object.prototype.hasOwnProperty.call(window.__sfSharedMeta,'closedVendors')))setTimeout(publishCurrent,80)});document.addEventListener('change',e=>{if(e.target?.id==='month')setTimeout(install,20)});setTimeout(install,350);
+window.addEventListener('sf-vendor-table-rendered',install);window.addEventListener('sf-master-mode-change',e=>{master=!!e.detail?.on;saving=false;install();if(master&&!(window.__sfSharedMeta&&Object.prototype.hasOwnProperty.call(window.__sfSharedMeta,'closedVendors')))setTimeout(publishCurrent,80)});
 })();
 
 },
@@ -966,15 +1104,41 @@ const N=v=>Number.isFinite(Number(v))?Number(v):0;
 const mean=a=>a.length?a.reduce((s,v)=>s+v,0)/a.length:0;
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 function median(a){const x=a.filter(Number.isFinite).slice().sort((p,q)=>p-q);const n=x.length;return n?(n%2?x[(n-1)/2]:(x[n/2-1]+x[n/2])/2):0}
-function robust(a){const x=(a||[]).filter(Number.isFinite).filter(v=>v>=0&&v<1.4).sort((p,q)=>p-q);if(!x.length)return 0;if(x.length>=5)return mean(x.slice(1,-1));if(x.length>=3)return median(x);return mean(x)}
-function conditionalProgress(vals,observedRatio){
- const x=(vals||[]).filter(Number.isFinite).filter(v=>v>=0&&v<1.4).sort((a,b)=>a-b);
- if(x.length<4)return robust(x);
- let gap=0,at=-1;for(let i=0;i<x.length-1;i++){const g=x[i+1]-x[i];if(g>gap){gap=g;at=i}}
- const base=robust(x);if(at<0||gap<Math.max(.035,base*.35))return base;
- const lo=x.slice(0,at+1),hi=x.slice(at+1),lm=mean(lo),hm=mean(hi);
- return Math.abs(observedRatio-lm)<=Math.abs(observedRatio-hm)?lm:hm;
+// Use the previous business day's signed cumulative only. Same-day orders,
+// the MBO and future transactions must never move the day's progress ratio.
+function calibratedProgress(path, recentAvg, totalBiz) {
+  let prior, target = 0, result;
+  for (const stage of path) {
+    // Returns are part of both booked and closing sales. Only the fractions
+    // used to set a target are restricted to the feasible [0, 1] interval.
+    const ratios = stage.values.filter(Number.isFinite).map(p => clamp(p, 0, 1));
+    const h = mean(ratios);
+    let candidate = h, method = 'history';
+    if (!(h > 0)) {
+      candidate = stage.elapsed / totalBiz;
+      method = 'business-days';
+    } else if (stage.elapsed === 1) {
+      // Size-weighted opening share. A month with virtually no opening
+      // orders should not by itself give a near-zero divisor.
+      candidate = Math.max(1 / totalBiz, mean(ratios.map(p => p * p)) / h);
+      method = 'opening';
+    } else if (recentAvg > 0 && prior?.baseProgress > 0) {
+      const observed = stage.previousActual / recentAvg;
+      // Share the difference equally between historical timing and observed
+      // timing. The limit shrinks near both boundaries of the month.
+      const limit = h * (1 - h);
+      candidate = h + clamp(observed - prior.baseProgress, -limit, limit) / 2;
+      method = 'previous-business-day';
+    }
+    target = Math.max(target, Math.min(1, candidate));
+    result = {baseProgress:h, progressForGoal:target, adjustmentMethod:method,
+      adjustmentDate:method === 'previous-business-day' ? prior.date : null,
+      previousActual:stage.previousActual, previousBaseProgress:prior?.baseProgress ?? null};
+    prior = {date:stage.date, baseProgress:h};
+  }
+  return result;
 }
+
 // Without an MBO, retain the historical estimate using close amounts and remaining sales.
 function historicalForecast(current, rawForecast, anchor, early, elapsed, totalBiz, expected, samples) {
   let trust = elapsed <= 1 ? .05 : elapsed === 2 ? .16 : elapsed === 3 ? .34 : Math.min(.96, .42 + .52 * elapsed / totalBiz);
@@ -995,13 +1159,14 @@ function adjust(a) {
   const remaining = totalBiz - elapsed, early = elapsed <= 3;
   const finalized = !!(a.allClosed || a.pastMonth || remaining === 0);
   const samples = (a.historySamples || []).filter(s => N(s.close) > 0);
-  const center = median(samples.map(s => N(s.close))), recent = Math.max(0, N(a.recentAvg));
-  const historicalAnchor = center && recent ? center * .7 + recent * .3 : center || recent;
+  const recent = Math.max(0, N(a.recentAvg));
   const rawProgress = N(a.rawProgress), rawForecast = rawProgress > 0 ? current / rawProgress : 0;
-  const anchor = (historicalAnchor && mbo ? historicalAnchor * .7 + mbo * .3 : historicalAnchor || mbo) || Math.max(current, rawForecast);
-  const hist = a.histProgress || [];
-  const historicalProgress = (early ? conditionalProgress(hist, anchor > 0 ? current / anchor : 0) : robust(hist)) || rawProgress;
-  const progressForGoal = finalized ? 1 : Math.min(1, historicalProgress > 0 ? historicalProgress : elapsed / totalBiz);
+  const calibrated = calibratedProgress(a.progressPath || [], recent, totalBiz);
+  const values = (a.histProgress || []).filter(Number.isFinite).map(p => clamp(p, 0, 1));
+  const baseProgress = calibrated?.baseProgress ?? (mean(values) || clamp(rawProgress, 0, 1));
+  const progressForGoal = finalized ? 1 : calibrated?.progressForGoal ?? (baseProgress || elapsed / totalBiz);
+  const adjustmentMethod = finalized ? 'finalized' :
+    calibrated?.adjustmentMethod ?? (baseProgress > 0 ? 'history' : 'business-days');
   const goal = mbo * progressForGoal;
   const paceRate = goal > 0 ? current / goal : null;
   let forecast, ruleApplied;
@@ -1011,16 +1176,24 @@ function adjust(a) {
   } else if (paceRate !== null) {
     forecast = progressForGoal === 1 ? current : mbo * paceRate;
     ruleApplied = 'mbo-pace';
-  } else {
+  } else if (samples.length || recent > 0) {
+    const center = median(samples.map(s => N(s.close)));
+    const anchor = center && recent ? center * .7 + recent * .3 : center || recent;
     forecast = historicalForecast(current, rawForecast, anchor, early, elapsed, totalBiz, anchor * progressForGoal, samples);
     ruleApplied = 'historical-only';
+  } else {
+    forecast = current;
+    ruleApplied = 'observed-only';
   }
   return {forecast, goal, paceRate, progressForGoal, effectiveCurrent:current, observedCurrent:current,
     rawForecast, rawProgress, early, late:remaining <= 1, elapsed, remaining, totalBiz, finalized, ruleApplied,
-    businessDayFallback:!finalized && !(historicalProgress > 0), historicalSampleCount:samples.length};
+    recentAvg:recent, baseProgress, adjustmentMethod,
+    adjustmentDate:finalized ? null : calibrated?.adjustmentDate ?? null,
+    previousActual:calibrated?.previousActual ?? null, previousBaseProgress:calibrated?.previousBaseProgress ?? null,
+    businessDayFallback:adjustmentMethod === 'business-days', historicalSampleCount:samples.length};
 }
 window.__sfBoundaryAdjust=adjust;
-window.__SF_BOUNDARY_MODEL_META={version:115,method:'monthly MBO multiplied by unrounded as-of attainment'};
+window.__SF_BOUNDARY_MODEL_META={version:116,method:'lagged collection progress, monthly MBO multiplied by unrounded as-of attainment'};
 })();
 
 },
@@ -1030,13 +1203,16 @@ const $=s=>document.querySelector(s),N=v=>Number(v||0),W=v=>(N(v)/1e8).toLocaleS
 const STORE='sales_forecast_v16',CLOSE_KEY='sales_forecast_vendor_closed_v66';
 const KEY=['백제약품영등포지점','백제약품(주)영남본부','대전백제약품','백제약품(주)원주지점','(주)인천약품','(주)복산나이스','유진약품(주)','아이팜코리아(주)'];
 const EMPTY_ROWS=[];
-let cache=null,timer=null,storedSource,storedSettings;
+let cache=null,storedSource,storedSettings;
 function state(){
  let z;
  try{
-  const raw=localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15');
-  if(raw!==storedSource){storedSettings=raw?JSON.parse(raw):null;storedSource=raw}
-  z=storedSettings;
+  if(typeof localStorage.salesSnapshot==='function')z=localStorage.salesSnapshot();
+  else {
+   const raw=localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15');
+   if(raw!==storedSource){storedSettings=raw?JSON.parse(raw):null;storedSource=raw}
+   z=storedSettings;
+  }
  }catch{}
  z=z||window.__SF_BOOTSTRAP_LEAN||{};
  const up=z.up||z.uploadRows||z.uploads;
@@ -1045,7 +1221,10 @@ function state(){
 function closeState(){let local={};try{local=JSON.parse(localStorage.getItem(CLOSE_KEY)||'{}')}catch(e){}const shared=window.__SF_SHARED_CLOSED;return shared&&typeof shared==='object'?{...local,...shared}:local}
 function build(){
  const z=state(),seed=window.SEED_DATA?.dailyRecords||EMPTY_ROWS,up=z.up;
- if(cache?.seed===seed&&cache.up===up)return{...cache,z};
+ if(!cache||cache.seed!==seed||cache.up!==up)cache={seed,up,...indexRows(seed,up)};
+ return {...cache,z};
+}
+function indexRows(seed,up){
  const replaced=new Set(up.map(r=>r.d||r.date)),dailies={};
  function add(date,amount){
   if(!date)return;
@@ -1055,29 +1234,76 @@ function build(){
  for(const r of seed)if(!replaced.has(r.date))add(r.date,r.amount);
  for(const r of up)add(r.d||r.date,r.a??r.amount);
  const totals=Object.fromEntries(Object.entries(dailies).map(([m,days])=>[m,Object.values(days).reduce((s,a)=>s+a,0)]));
- cache={seed,up,dailies,totals,months:Object.keys(dailies).sort()};return{...cache,z}
+ for(const days of Object.values(dailies))Object.freeze(days);
+ return {dailies,totals,months:Object.keys(dailies).sort()};
 }
 function biz(m){const[y,mo]=m.split('-').map(Number),a=[],kr=window.SEED_DATA?.krHolidays2026||{},custom=window.SEED_DATA?.customHolidaysByMonth||{},hol=new Set(Object.keys(kr).filter(d=>d.slice(0,7)===m));const x=custom[m];if(Array.isArray(x))x.forEach(d=>hol.add(String(d)));else if(x&&typeof x==='object')Object.keys(x).forEach(d=>hol.add(d));for(let d=new Date(y,mo-1,1);d.getMonth()===mo-1;d.setDate(d.getDate()+1)){const ds=`${y}-${String(mo).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;if(d.getDay()!=0&&d.getDay()!=6&&!hol.has(ds))a.push(ds)}return a}
 function latest(o){return Object.keys(o||{}).sort().at(-1)||null}function asOfDate(m,o){const salesLast=latest(o);return window.SFDataReliability?.sourceAsOfDate(window.__sfSharedMeta||{},m,salesLast)||salesLast}function cum(o,d){let s=0;for(const [x,v] of Object.entries(o||{}))if(x<=d)s+=v;return s}
-function schedIndex(m,date){if(!date)return null;const b=biz(m),n=b.filter(x=>x<=date).length;return Math.max(0,Math.min(b.length-1,n-1))}
-function inferredBounds(cur,hist,sched){const b=biz(cur),den=Math.max(1,b.length-1),r=[[],[]];hist.forEach(m=>{const hb=biz(m),s=sched[m]||[];[0,1].forEach(k=>{const ix=schedIndex(m,s[k]);if(ix!=null&&hb.length>1)r[k].push(ix/(hb.length-1))})});const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;let r1=avg(r[0])??.55,r2=avg(r[1])??.75,a=Math.round(den*r1),c=Math.round(den*r2);a=Math.max(1,Math.min(b.length-3,a));c=Math.max(a+1,Math.min(b.length-2,c));return[a,c]}
-function bounds(m,hist,sched){const s=sched[m]||[],a=schedIndex(m,s[0]),c=schedIndex(m,s[1]);return a!=null&&c!=null&&c>a?[a,c]:inferredBounds(m,hist,sched)}
-function phase(m,date,bnd){const b=biz(m),i=Math.max(0,b.filter(x=>x<=date).length-1),[a,c]=bnd;return i<=a?[0,a?i/a:0]:i<=c?[1,(i-a)/Math.max(1,c-a)]:[2,(i-c)/Math.max(1,b.length-1-c)]}
-function eq(m,ph,bnd){const b=biz(m),[a,c]=bnd;let i=ph[0]===0?Math.round(a*ph[1]):ph[0]===1?Math.round(a+(c-a)*ph[1]):Math.round(c+(b.length-1-c)*ph[1]);return b[Math.max(0,Math.min(b.length-1,i))]}
-function progress(m,d,data){
- // Use the five latest finished months regardless of size; avoid a 230eok selection floor.
- const hist=data.months.filter(x=>x<m&&data.totals[x]>0).slice(-5);
- if(!hist.length){window.__SF_PROGRESS_DETAIL={month:m,date:d,hist:[],vals:[],samples:[],p:0};return 0}
- const ph=phase(m,d,bounds(m,hist,data.z.sched)),vals=[],samples=[];
- hist.forEach(h=>{
-  const f=data.totals[h],cut=eq(h,ph,bounds(h,hist,data.z.sched));
-  const booked=cum(data.dailies[h],cut),r=booked/f;
-  if(Number.isFinite(r)&&r>=0&&r<1.4){vals.push(r);samples.push({month:h,cut,close:f,progress:r,remaining:Math.max(0,f-booked)})}
- });
- const p=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:0;
- window.__SF_PROGRESS_DETAIL={month:m,date:d,hist:[...hist],vals:[...vals],samples,p};
- return p;
+// Resolve calendars once for all cutoffs in this calculation. Recompute on
+// the next run so a saved schedule or holiday edit is effective immediately.
+function calendars(month,hist,sched){
+ const days=Object.fromEntries([month,...hist].map(m=>[m,biz(m)]));
+ function index(m,date){
+  if(!date||!days[m].length)return null;
+  return Math.max(0,days[m].filter(d=>d<=date).length-1);
+ }
+ const positions=[[],[]],bounds={};
+ for(const m of [...hist,month]){
+  const first=index(m,sched[m]?.[0]),second=index(m,sched[m]?.[1]);
+  if(first!=null&&second!=null&&second>first)bounds[m]=[first,second];
+  if(m!==month&&days[m].length>1){
+   if(first!=null)positions[0].push(first/(days[m].length-1));
+   if(second!=null)positions[1].push(second/(days[m].length-1));
+  }
+ }
+ const ratio=positions.map((a,k)=>a.length?a.reduce((s,v)=>s+v,0)/a.length:(k===0 ? .55 : .75));
+ for(const [m,b] of Object.entries(days)){
+  if(bounds[m])continue;
+  const first=Math.max(1,Math.min(b.length-3,Math.round((b.length-1)*ratio[0])));
+  const second=Math.max(first+1,Math.min(b.length-2,Math.round((b.length-1)*ratio[1])));
+  bounds[m]=[first,second];
+ }
+ function cut(m,i){
+  const [a,c]=bounds[month],[first,second]=bounds[m];
+  const pos=i<=a?first*(a?i/a:0)
+   :i<=c?first+(second-first)*((i-a)/(c-a))
+   :second+(days[m].length-1-second)*((i-c)/Math.max(1,days[month].length-1-c));
+  return days[m][Math.max(0,Math.min(days[m].length-1,Math.round(pos)))]||'';
+ }
+ return {businessDates:Object.freeze(days[month]),cut};
 }
+
+// Shared by the dashboard and the chronological backtest. Current totals
+// always stop at the cutoff, even if a caller supplies an untrimmed month.
+function estimate(data){
+ const {month:m,date,dailies,totals,sched={},mbo=0,allClosed=false}=data;
+ const hist=data.months.filter(x=>x<m&&data.totals[x]>0).slice(-5);
+ const {businessDates,cut}=calendars(m,hist,sched);
+ const elapsedBiz=Math.max(1,businessDates.filter(x=>x<=date).length);
+ const recent=hist.slice(-3);
+ const recentAvg=recent.length?recent.reduce((s,h)=>s+totals[h],0)/recent.length:0;
+ const currentDays=dailies[m]||{},current=cum(currentDays,date);
+ const progressPath=[];
+ let historySamples=[];
+ for(let i=0;i<elapsedBiz;i++){
+  historySamples=hist.map(h=>{
+   const through=cut(h,i),close=totals[h],booked=cum(dailies[h],through);
+   return {month:h,cut:through,close,progress:booked/close,remaining:Math.max(0,close-booked)};
+  });
+  progressPath.push({date:businessDates[i],elapsed:i+1,values:historySamples.map(s=>s.progress),
+   previousActual:i?cum(currentDays,businessDates[i-1]):null});
+ }
+ const histProgress=progressPath.at(-1).values;
+ const progress=histProgress.length?histProgress.reduce((s,p)=>s+p,0)/histProgress.length:0;
+ const boundary=window.__sfBoundaryAdjust({current,mbo,recentAvg,rawProgress:progress,histProgress,
+  historySamples,progressPath,elapsedBiz,totalBiz:businessDates.length,allClosed,pastMonth:m<data.months.at(-1)});
+ const {goal,paceRate,progressForGoal,forecast,ruleApplied,rawForecast}=boundary;
+ return {month:m,date,mbo,businessDates,dailies:currentDays,progress,goalProgress:progressForGoal,
+  goal,paceRate,forecast,rawForecast,effectiveCurrent:current,allClosed,boundary,ruleApplied,historySamples,
+  historyCuts:Object.fromEntries(historySamples.map(s=>[s.month,s.cut]))};
+}
+window.SFForecastProgress={estimate,indexRows,biz};
+
 function cardMap(){
  const keyed={forecast:'예상 마감',forecastRate:'예상 MBO 달성률',paceTarget:'기준일 목표 누계',paceRate:'기준일 달성률'};
  const map={};document.querySelectorAll('#cards .card').forEach(card=>{
@@ -1087,27 +1313,23 @@ function cardMap(){
 }function setCard(c,val,sub,cls){if(!c)return;const v=c.querySelector('.value'),s=c.querySelector('.sub')||c.querySelector('.sf-state-meta');if(v){v.textContent=val;v.classList.remove('good','warn','bad','info');if(cls)v.classList.add(cls)}if(s&&sub!=null)s.textContent=sub}
 function patch(){
  const m=$('#month')?.value||'',data=build(),o=data.dailies[m]||{},salesLast=latest(o),d=asOfDate(m,o);
- if(!m||!d){
+ if(!m||!d||!salesLast){
+  window.__SF_PROGRESS_DETAIL=null;
   if(window.__SF_FORECAST_V81){window.__SF_FORECAST_V81=null;window.dispatchEvent(new Event('sf-forecast-updated'))}
   return;
  }
  const stored=data.z.mbo?.[m],mboValue=stored==null?Number($('#mbo')?.value||0):Number(stored);
  const M=Math.max(0,Number.isFinite(mboValue)?mboValue:0)*1e8;
- const cur=data.totals[m]||0,p=progress(m,d,data);
- const closedVendors=closeState()[m]||[],closed=KEY.every(v=>closedVendors.includes(v)),detail=window.__SF_PROGRESS_DETAIL||{};
- const hist=detail.hist||data.months.filter(x=>x<m&&data.totals[x]>0).slice(-5);
- const recentHist=hist.slice(-3),recentAvg=recentHist.length?recentHist.reduce((s,h)=>s+N(data.totals[h]),0)/recentHist.length:0;
- const b=biz(m),elapsedBiz=Math.max(1,b.filter(x=>x<=d).length);
- const adj=window.__sfBoundaryAdjust({
-  current:cur,mbo:M,recentAvg,rawProgress:p,histProgress:detail.vals||[],historySamples:detail.samples||[],
-  elapsedBiz,totalBiz:b.length,allClosed:closed,pastMonth:m<data.months.at(-1)
- });
- const {goal,paceRate,progressForGoal,forecast,ruleApplied}=adj,cm=cardMap();
- const final=adj.finalized;
+ const closedVendors=closeState()[m]||[],closed=KEY.every(v=>closedVendors.includes(v));
+ const model=estimate({...data,month:m,date:d,mbo:M,sched:data.z.sched,allClosed:closed});
+ const {goal,paceRate,forecast,boundary:adj,effectiveCurrent:cur,historySamples:samples}=model;
+ const final=adj.finalized,cm=cardMap();
  const forecastSub=closed?'전체 관리업체 마감완료 · 실제 누계'
   :final?'마감 실적 · 실제 누계'
-  :M>0?'월 MBO × 기준일 달성률':'과거 확정월 실적 기준';
- const paceSub=final?'마감 기준 · 월 MBO':adj.businessDayFallback?'경과 영업일 ÷ 전체 영업일':'확정월 동일 수금 진행위치 기준';
+  :M>0?'월 MBO × 기준일 달성률':samples.length?'과거 확정월 실적 기준':'과거 자료 없음 · 실제 누계';
+ const paceSub=final?'마감 기준 · 월 MBO':adj.businessDayFallback?'경과 영업일 ÷ 전체 영업일'
+  :adj.adjustmentMethod==='opening'?'확정월 첫 영업일 가중 진행률'
+  :adj.adjustmentDate?'수금 단계 · 전 영업일 실적 반영':'확정월 동일 수금 단계 기준';
  if(goal>0){
   setCard(cm['기준일 목표 누계'],W(goal)+'억',paceSub,'info');
   setCard(cm['기준일 달성률'],P(paceRate),'실제 누계 ÷ 기준일 목표',cur>=goal?'good':'bad');
@@ -1115,13 +1337,17 @@ function patch(){
  }
  setCard(cm['예상 마감'],window.SFSalesPace.formatAmount(forecast,M)+'억',forecastSub,M>0&&forecast>=M?'good':'warn');
  if(M>0)setCard(cm['예상 MBO 달성률'],P(paceRate),final?'실제 누계 ÷ MBO':'예상 마감 ÷ MBO',forecast>=M?'good':'warn');
- window.__SF_FORECAST_V81={month:m,date:d,salesLast,progress:p,goalProgress:progressForGoal,goal,paceRate,forecast,
-  rawForecast:adj.rawForecast,effectiveCurrent:cur,allClosed:closed,boundary:adj,ruleApplied,closedVendors,
-  historyCuts:Object.fromEntries(detail.samples.map(s=>[s.month,s.cut]))};
+ window.__SF_PROGRESS_DETAIL={month:m,date:d,hist:samples.map(s=>s.month),
+  vals:samples.map(s=>s.progress),samples,p:model.progress};
+ window.__SF_FORECAST_V81={...model,salesLast,closedVendors};
  window.dispatchEvent(new Event('sf-forecast-updated'));
 }
-function schedule(delay=60){clearTimeout(timer);timer=setTimeout(patch,delay)}
-document.addEventListener('change',e=>{if(e.target?.id==='month')schedule()});window.addEventListener('sf-settings-committed',()=>schedule(30));window.addEventListener('sf-vendor-close-change',()=>schedule(30));window.addEventListener('sf-data-refreshed',()=>{cache=null;schedule(20)});window.addEventListener('sf-core-ready',()=>schedule(120));setTimeout(()=>schedule(0),900);
+document.addEventListener('change',e=>{if(e.target?.id==='month')patch()});
+window.addEventListener('sf-settings-committed',patch);
+window.addEventListener('sf-vendor-close-change',patch);
+window.addEventListener('sf-data-refreshed',()=>{cache=null;patch()});
+window.addEventListener('sf-core-ready',patch);
+if(window.__sfCoreReady)patch();
 })();
 
 },
@@ -1138,7 +1364,7 @@ function render(){if(window.__SF_NO_MBO_FINAL_V88)return;const sel=$('#groupTarg
 const current=$('#groupCurrent'),rate=$('#groupRate'),need=$('#groupNeed');if(current)current.textContent=W(curTotal)+'억';for(const [el,text] of [[rate,'목표 미입력'],[need,'—']]){if(!el)continue;el.textContent=text;el.classList.remove('good','warn','bad','info','sf-tone-positive','sf-tone-caution','sf-tone-warning','sf-tone-negative','sf-tone-info');el.classList.add('sf-tone-neutral')}const vs=[...KEY,'권역 외 업체'];table.innerHTML=`<thead><tr><th>업체</th><th>과거 월평균</th><th>과거 구성비</th><th>현재 누계</th><th>현재 비중</th><th>과거 평균 대비</th></tr></thead><tbody>${vs.map(v=>{const a=N(avg[v]),n=v==='권역 외 업체'?N(curMap.__outside):N(curMap[v]),diff=n-a;return`<tr><td>${X(v)}</td><td>${W(a)}</td><td>${P(histTotal?a/histTotal:0)}</td><td>${W(n)}</td><td>${P(curTotal?n/curTotal:0)}</td><td class="${diff>=0?'good':'bad'}">${diff>=0?'+':''}${W(diff)}</td></tr>`}).join('')}<tr class="subtotal"><td>합계</td><td>${W(histTotal)}</td><td>100.0%</td><td>${W(curTotal)}</td><td>100.0%</td><td class="${curTotal>=histTotal?'good':'bad'}">${curTotal-histTotal>=0?'+':''}${W(curTotal-histTotal)}</td></tr></tbody>`;const p=table.closest('section.panel')?.querySelector('.head p');if(p)p.textContent=`${g} · MBO 미입력 상태에서도 과거 확정월(${hist[0]||'-'} ~ ${hist.at(-1)||'-'}) 업체별 월평균·구성비와 현재 누계를 표시합니다. MBO 입력 시 업체별 목표·추가 필요액 계산으로 전환됩니다.`;table.dataset.noMboReady='1'}
 function bind(){document.addEventListener('change',e=>{if(['groupTarget','groupMbo','month'].includes(e.target?.id))schedule(90)});document.addEventListener('input',e=>{if(e.target?.id==='groupMbo')schedule(90)});window.addEventListener('sf-core-ready',()=>schedule(180));window.addEventListener('sf-v61-ready',()=>schedule(650));window.addEventListener('sf-master-mode-change',()=>schedule(180))}
 function waitReady(){const sel=$('#groupTarget');if(sel&&sel.options.length>1){ensureIndex(true);schedule(80);setTimeout(render,750);setTimeout(render,1300);return}if(++polls<20)setTimeout(waitReady,250)}
-bind();setTimeout(waitReady,300);
+if(!window.__sfBundledScripts){bind();setTimeout(waitReady,300)}
 })();
 
 },
@@ -1172,8 +1398,16 @@ function render(){
  const box=table.closest('.table');if(box&&table.dataset.historyViewMonth!==month){table.dataset.historyViewMonth=month;requestAnimationFrame(()=>{box.scrollLeft=box.scrollWidth})}
  table.dataset.noMboFinal='90';return true
 }
-function settle(){[40,140,320,700].forEach(ms=>setTimeout(()=>{const input=$('#groupMbo');if(input&&String(input.value??'').trim()==='')render()},ms))}
-document.addEventListener('change',e=>{if(['groupTarget','month'].includes(e.target?.id))settle()},true);document.addEventListener('input',e=>{if(e.target?.id==='groupMbo'&&String(e.target.value??'').trim()==='')settle()},true);window.addEventListener('sf-core-ready',settle);window.addEventListener('sf-v61-ready',settle);window.addEventListener('sf-master-mode-change',settle);window.addEventListener('sf-data-refreshed',()=>{cache=null;cacheKey='';settle()});let tries=0;const ready=setInterval(()=>{tries++;const s=$('#groupTarget');if(s&&s.options.length>1){clearInterval(ready);settle()}else if(tries>24)clearInterval(ready)},250);window.__sfRenderGroupWithoutMbo=render;window.__SF_NO_MBO_FINAL_V88=true;
+// Integrated screens handle selection, upload and month changes in the unified renderer.
+let timer;
+function settle(){clearTimeout(timer);timer=setTimeout(render,0)}
+document.addEventListener('input',e=>{if(e.target?.id==='groupMbo'&&e.target.value.trim()==='')settle()});
+if(!window.__sfBundledScripts){
+ document.addEventListener('change',e=>{if(['groupTarget','month'].includes(e.target?.id))settle()});
+ window.addEventListener('sf-data-refreshed',()=>{cache=null;cacheKey='';settle()});
+ settle();
+}
+window.__sfRenderGroupWithoutMbo=render;window.__SF_NO_MBO_FINAL_V88=true;
 })();
 
 },
@@ -1198,17 +1432,27 @@ function tableAOA(t){
 }
 function autoWidth(ws,a){const n=Math.max(0,...a.map(r=>r.length));ws['!cols']=Array.from({length:n},(_,i)=>({wch:Math.min(36,Math.max(10,...a.map(r=>String(r[i]??'').length+2)))}))}
 async function download(sheets,name,btn,label){try{if(btn){btn.disabled=true;btn.textContent='생성중…'}const X=await loadX(),wb=X.utils.book_new();for(const[s,a]of sheets){const ws=X.utils.aoa_to_sheet(a);autoWidth(ws,a);window.SFSalesPace.formatWorksheet(ws,a[0]||[],X);X.utils.book_append_sheet(wb,ws,String(s).slice(0,31))}X.writeFile(wb,`${safe(name)}_${month()||'전체'}.xlsx`)}finally{if(btn){btn.disabled=false;btn.textContent=label||'Excel'}}}
-function state(){try{return JSON.parse(localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}')}catch(e){return{}}}
+function state(){try{return localStorage.salesSnapshot?.()||JSON.parse(localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}')}catch(e){return{}}}
 function closeState(){let local={};try{local=JSON.parse(localStorage.getItem(CLOSE_KEY)||'{}')}catch(e){}const shared=window.__SF_SHARED_CLOSED;return shared&&typeof shared==='object'?{...local,...shared}:local}
 function closedSet(){return new Set(closeState()[month()]||[])}
 function stored(){const z=state();const a=z.up||z.uploadRows||z.uploads;if(Array.isArray(a)&&a.length)return a;return window.__SF_SHARED_UPLOADS||[]}
 function seed(){return(window.SEED_DATA?.dailyRecords||[]).map(r=>({d:r.date,v:r.vendor||'',g:r.productGroup||'미분류',a:Number(r.amount||0)}))}
 function allRows(){const up=stored().map(r=>({d:r.d||r.date,v:r.v||r.vendor||'',g:r.g||r.productGroup||'미분류',a:Number(r.a??r.amount??0)})),rep=new Set(up.map(r=>r.d));return seed().filter(r=>!rep.has(r.d)).concat(up)}
-function groupRows(m,g){return allRows().filter(r=>r.d?.slice(0,7)===m&&r.g===g)}
-function vendorMap(rs){const mp={};rs.forEach(r=>mp[r.v]=(mp[r.v]||0)+Number(r.a||0));return mp}
-function productGap(g,targetEok){const cur=month(),hist=[...new Set(allRows().map(r=>r.d?.slice(0,7)).filter(m=>m&&m<cur))].sort(),avg={};KEY.forEach(v=>avg[v]=0);hist.forEach(m=>{const mp=vendorMap(groupRows(m,g));KEY.forEach(v=>avg[v]+=Number(mp[v]||0))});KEY.forEach(v=>avg[v]=hist.length?avg[v]/hist.length:0);const cm=vendorMap(groupRows(cur,g)),outsideNow=Object.keys(cm).filter(v=>!KEY.includes(v)).reduce((s,v)=>s+Number(cm[v]||0),0),curTotal=KEY.reduce((s,v)=>s+Number(cm[v]||0),0)+outsideNow,target=Number(targetEok||0)*1e8,totalNeed=Math.max(0,target-curTotal),closed=closedSet(),open=KEY.filter(v=>!closed.has(v)),gap={};KEY.forEach(v=>gap[v]=0);if(totalNeed>0&&open.length){const openAvg=open.reduce((s,v)=>s+Number(avg[v]||0),0);let remain=totalNeed;open.forEach((v,i)=>{const share=openAvg?Number(avg[v]||0)/openAvg:1/open.length;const add=i===open.length-1?remain:Math.round(totalNeed*share);gap[v]=add;if(i!==open.length-1)remain-=add})}gap['권역 외 업체']=0;gap['백제약품 전체 합계']=BK.reduce((s,v)=>s+Number(gap[v]||0),0);gap['총합계']=KEY.reduce((s,v)=>s+Number(gap[v]||0),0);return gap}
+function exportIndex(){
+ const months=new Map();
+ for(const r of allRows()){
+  const m=r.d?.slice(0,7);if(!m)continue;
+  if(!months.has(m))months.set(m,new Map());
+  const groups=months.get(m);
+  if(!groups.has(r.g))groups.set(r.g,Object.create(null));
+  const totals=groups.get(r.g);
+  totals[r.v]=(totals[r.v]||0)+r.a;
+ }
+ return months;
+}
+function productGap(g,targetEok,index){const cur=month(),hist=[...index.keys()].filter(m=>m<cur).sort(),avg={};KEY.forEach(v=>avg[v]=0);hist.forEach(m=>{const mp=index.get(m).get(g)||{};KEY.forEach(v=>avg[v]+=Number(mp[v]||0))});KEY.forEach(v=>avg[v]=hist.length?avg[v]/hist.length:0);const cm=index.get(cur)?.get(g)||{},outsideNow=Object.keys(cm).filter(v=>!KEY.includes(v)).reduce((s,v)=>s+Number(cm[v]||0),0),curTotal=KEY.reduce((s,v)=>s+Number(cm[v]||0),0)+outsideNow,target=Number(targetEok||0)*1e8,totalNeed=Math.max(0,target-curTotal),closed=closedSet(),open=KEY.filter(v=>!closed.has(v)),gap={};KEY.forEach(v=>gap[v]=0);Object.assign(gap,window.SFSalesPace.allocateWon(totalNeed,open,avg));gap['권역 외 업체']=0;gap['백제약품 전체 합계']=BK.reduce((s,v)=>s+Number(gap[v]||0),0);gap['총합계']=KEY.reduce((s,v)=>s+Number(gap[v]||0),0);return gap}
 function vendorNameFromRow(r){const c0=String(r.cells?.[0]?.innerText||'').trim(),c1=String(r.cells?.[1]?.innerText||'').trim();if(c0==='백제약품 전체 합계')return'백제약품 전체 합계';if(c0==='권역 외 업체')return'권역 외 업체';if(c0==='총합계')return'총합계';return c1}
-function vendorAOA(t){const base=tableAOA(t),z=state(),gmbo=(z.gmbo||z.groupMbo||{})[month()]||{},groups=Object.entries(gmbo).filter(([,v])=>v!==''&&v!=null&&Number.isFinite(Number(v))&&Number(v)>=0);if(!groups.length)return base;const gaps=Object.fromEntries(groups.map(([g,v])=>[g,productGap(g,Number(v))]));const out=[...base.map(r=>[...r])];groups.forEach(([g])=>out[0].push(`${g} 추가 필요액`));[...t.tBodies].flatMap(b=>[...b.rows]).forEach((r,i)=>{const name=vendorNameFromRow(r),row=out[i+1];if(!row)return;groups.forEach(([g])=>row.push(Number(gaps[g]?.[name]||0)/1e8))});return out}
+function vendorAOA(t){const base=tableAOA(t),z=state(),gmbo=(z.gmbo||z.groupMbo||{})[month()]||{},groups=Object.entries(gmbo).filter(([,v])=>v!==''&&v!=null&&Number.isFinite(Number(v))&&Number(v)>=0);if(!groups.length)return base;const index=exportIndex(),gaps=Object.fromEntries(groups.map(([g,v])=>[g,productGap(g,Number(v),index)]));const out=[...base.map(r=>[...r])];groups.forEach(([g])=>out[0].push(`${g} 추가 필요액`));[...t.tBodies].flatMap(b=>[...b.rows]).forEach((r,i)=>{const name=vendorNameFromRow(r),row=out[i+1];if(!row)return;groups.forEach(([g])=>row.push(Number(gaps[g]?.[name]||0)/1e8))});return out}
 function cloneWithValues(node){const c=node.cloneNode(true),src=node.querySelectorAll('input,select,textarea'),dst=c.querySelectorAll('input,select,textarea');src.forEach((el,i)=>{const d=dst[i];if(!d)return;if(el.tagName==='SELECT'){[...d.options].forEach(o=>o.selected=false);if(d.options[el.selectedIndex])d.options[el.selectedIndex].selected=true}else if(el.type==='checkbox'||el.type==='radio'){if(el.checked)d.setAttribute('checked','checked');else d.removeAttribute('checked')}else d.setAttribute('value',el.value||'')});return c}
 function printSummary(){const top=document.querySelector('.top'),control=document.querySelector('section.panel .controls')?.closest('section.panel'),cards=document.querySelector('#cards'),help=document.querySelector('.help')?.closest('section.panel');if(!top||!control||!cards){alert('인쇄할 요약 영역을 찾지 못했습니다.');return}const wrap=document.createElement('div');[top,control,cards,help].filter(Boolean).forEach(n=>wrap.appendChild(cloneWithValues(n)));wrap.querySelectorAll('.top-actions,.export-btn,.upload input[type=file],.master-bar,#sfDataProof').forEach(n=>n.remove());const settings=wrap.querySelector('#sfSettings');if(settings){settings.open=true;settings.querySelector('summary')?.remove()}const css=`@page{size:A4 landscape;margin:10mm}*{box-sizing:border-box}body{margin:0;font-family:Arial,'Noto Sans KR',sans-serif;color:#111;background:#fff}.print-wrap{width:100%}.top{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px}.eyebrow{font-size:11px;font-weight:800;letter-spacing:.12em;color:#246b7a}h1{margin:4px 0 4px;font-size:24px}.muted,.status{color:#555;font-size:11px}.panel,.card{border:1px solid #cfd8df;border-radius:10px;background:#fff}.panel{padding:12px;margin-bottom:10px}.controls{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}.controls label{font-size:10px;font-weight:700;color:#444}.controls input,.controls select{width:100%;margin-top:4px;padding:7px;border:1px solid #bbb;border-radius:6px;background:#fff;color:#111}.upload{display:none!important}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px}.card{padding:12px;min-height:86px}.label{font-size:10px;color:#666}.value{font-size:22px;font-weight:800;margin-top:6px}.sub{font-size:9px;color:#666;margin-top:4px}.good,.warn,.bad,.info{color:#111}.help{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.help div{border:1px solid #d9e1e7;border-radius:8px;padding:9px}.help b{display:block;font-size:10px;margin-bottom:4px}.help span{font-size:9px;line-height:1.35;color:#444}.pill{border:1px solid #bbb;border-radius:999px;padding:4px 8px;font-size:10px}.print-title{font-size:10px;color:#666;margin:0 0 8px}@media print{button{display:none!important}}`;const w=window.open('','_blank','width=1280,height=900');if(!w){alert('팝업이 차단되어 인쇄창을 열 수 없습니다. 브라우저에서 팝업을 허용해 주세요.');return}w.document.open();w.document.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>Sales Forecast 요약 인쇄</title><style>${css}</style></head><body><div class="print-wrap"><div class="print-title">SCM SALES Forecast CONTROL TOWER · ${month()}</div>${wrap.innerHTML}</div><script>window.onload=()=>{setTimeout(()=>window.print(),150)};<\/script></body></html>`);w.document.close()}
 const sections=[['groupTargetTable','제품군_MBO_업체별_필요매출'],['vendorTable','권역_업체현황'],['groupTable','제품군현황'],['dailyTable','일자별_기준누계'],['v51CompareTable','SKU_업체별_월별매출'],['compareTable','품목별_상세분석']];
@@ -1226,12 +1470,12 @@ function install(){
    const a=id==='vendorTable'?vendorAOA(t):matching?info.rows:tableAOA(t);
    const sheets=[[name,a]],items=window.sfProductForecastExport?.(id);
    if(items)sheets.push(['품목별 예상 마감',items]);
-   return download(sheets,matching?name+'_'+info.group:name,b,'Excel');
+   return download(sheets,matching&&info.group?name+'_'+info.group:name,b,'Excel');
   };
   h.appendChild(b);
  });
 }
-let tm;new MutationObserver(()=>{clearTimeout(tm);tm=setTimeout(install,120)}).observe(document.body,{subtree:true,childList:true});install();
+if(window.addEventListener)window.addEventListener('sf-detail-shell-ready',install);install();
 })();
 
 },
@@ -1252,51 +1496,80 @@ run();document.addEventListener('change',e=>{if(e.target?.id==='month')requestAn
 const $=s=>document.querySelector(s),KEY=['백제약품영등포지점','백제약품(주)영남본부','대전백제약품','백제약품(주)원주지점','(주)인천약품','(주)복산나이스','유진약품(주)','아이팜코리아(주)'],BK=KEY.slice(0,4),STORE='sales_forecast_v16',CLOSE_KEY='sales_forecast_vendor_closed_v66';
 const month=()=>$('#month')?.value||'',safe=s=>String(s||'export').replace(/[\\/:*?"<>|]/g,'_').replace(/\s+/g,'_');
 function loadX(){if(window.XLSX)return Promise.resolve(window.XLSX);return new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';s.onload=()=>resolve(window.XLSX);s.onerror=()=>reject(new Error('Excel 모듈 로딩 실패'));document.head.appendChild(s)})}
-function state(){try{return JSON.parse(localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}')}catch(e){return{}}}
+function state(){try{return localStorage.salesSnapshot?.()||JSON.parse(localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}')}catch(e){return{}}}
 function closeState(){let local={};try{local=JSON.parse(localStorage.getItem(CLOSE_KEY)||'{}')}catch(e){}const shared=window.__SF_SHARED_CLOSED;return shared&&typeof shared==='object'?{...local,...shared}:local}
 function closedSet(){return new Set(closeState()[month()]||[])}
 function stored(){const z=state(),a=z.up||z.uploadRows||z.uploads;if(Array.isArray(a)&&a.length)return a;return window.__SF_SHARED_UPLOADS||[]}
 function seed(){return(window.SEED_DATA?.dailyRecords||[]).map(r=>({d:r.date,v:r.vendor||'',g:r.productGroup||'미분류',a:Number(r.amount||0)}))}
 function allRows(){const up=stored().map(r=>({d:r.d||r.date,v:r.v||r.vendor||'',g:r.g||r.productGroup||'미분류',a:Number(r.a??r.amount??0)})),rep=new Set(up.map(r=>r.d));return seed().filter(r=>!rep.has(r.d)).concat(up)}
-function vendorMap(rs){const mp={};rs.forEach(r=>mp[r.v]=(mp[r.v]||0)+Number(r.a||0));return mp}
-function groupRows(m,g){return allRows().filter(r=>r.d?.slice(0,7)===m&&r.g===g)}
-function productGap(g,targetEok){const cur=month(),all=allRows(),hist=[...new Set(all.map(r=>r.d?.slice(0,7)).filter(m=>m&&m<cur))].sort(),avg={};KEY.forEach(v=>avg[v]=0);hist.forEach(m=>{const mp=vendorMap(groupRows(m,g));KEY.forEach(v=>avg[v]+=Number(mp[v]||0))});KEY.forEach(v=>avg[v]=hist.length?avg[v]/hist.length:0);const cm=vendorMap(groupRows(cur,g)),outside=Object.keys(cm).filter(v=>!KEY.includes(v)).reduce((s,v)=>s+Number(cm[v]||0),0),curTotal=KEY.reduce((s,v)=>s+Number(cm[v]||0),0)+outside,target=Number(targetEok||0)*1e8,overallGap=Math.max(0,target-curTotal),closed=closedSet(),open=KEY.filter(v=>!closed.has(v)),gap={};KEY.forEach(v=>gap[v]=0);if(overallGap>0&&open.length){const openAvg=open.reduce((s,v)=>s+Number(avg[v]||0),0);let remain=overallGap;open.forEach((v,i)=>{const share=openAvg?Number(avg[v]||0)/openAvg:1/open.length;const add=i===open.length-1?remain:Math.round(overallGap*share);gap[v]=add;if(i!==open.length-1)remain-=add})}gap['권역 외 업체']=0;gap['백제약품 전체 합계']=BK.reduce((s,v)=>s+Number(gap[v]||0),0);gap['총합계']=KEY.reduce((s,v)=>s+Number(gap[v]||0),0);return gap}
+function exportIndex(){
+ const months=new Map();
+ for(const r of allRows()){
+  const m=r.d?.slice(0,7);if(!m)continue;
+  if(!months.has(m))months.set(m,new Map());
+  const groups=months.get(m);
+  if(!groups.has(r.g))groups.set(r.g,Object.create(null));
+  const totals=groups.get(r.g);
+  totals[r.v]=(totals[r.v]||0)+r.a;
+ }
+ return months;
+}
+function productGap(g,targetEok,index){const cur=month(),hist=[...index.keys()].filter(m=>m<cur).sort(),avg={};KEY.forEach(v=>avg[v]=0);hist.forEach(m=>{const mp=index.get(m).get(g)||{};KEY.forEach(v=>avg[v]+=Number(mp[v]||0))});KEY.forEach(v=>avg[v]=hist.length?avg[v]/hist.length:0);const cm=index.get(cur)?.get(g)||{},outside=Object.keys(cm).filter(v=>!KEY.includes(v)).reduce((s,v)=>s+Number(cm[v]||0),0),curTotal=KEY.reduce((s,v)=>s+Number(cm[v]||0),0)+outside,target=Number(targetEok||0)*1e8,overallGap=Math.max(0,target-curTotal),closed=closedSet(),open=KEY.filter(v=>!closed.has(v)),gap={};KEY.forEach(v=>gap[v]=0);Object.assign(gap,window.SFSalesPace.allocateWon(overallGap,open,avg));gap['권역 외 업체']=0;gap['백제약품 전체 합계']=BK.reduce((s,v)=>s+Number(gap[v]||0),0);gap['총합계']=KEY.reduce((s,v)=>s+Number(gap[v]||0),0);return gap}
 function cleanVendorName(s){return String(s||'').replace(/마감\s*완료/g,'').trim()}
 function nameOf(r){const a=cleanVendorName(r.cells?.[0]?.innerText),b=cleanVendorName(r.cells?.[1]?.innerText);if(['백제약품 전체 합계','권역 외 업체','총합계'].includes(a))return a;return b}
 function baseAOA(t){const rows=[...t.rows],headers=[...rows[0].cells].map(c=>c.innerText.trim());return rows.map((r,ri)=>[...r.cells].map((c,ci)=>{const s=c.innerText.trim(),h=headers[ci]||'';if(ri===0)return s;const pace=window.SFSalesPace.readCell(c);if(pace!==undefined)return pace;if(h.includes('비중')&&/%$/.test(s)){const n=Number(s.replace(/[,%]/g,''));return Number.isFinite(n)?n/100:s}if(/^[-+]?\d[\d,]*(?:\.\d+)?(?:억)?$/.test(s)){const n=Number(s.replace(/[,억]/g,''));return Number.isFinite(n)?n:s}return s}))}
-function buildAOA(t){const out=baseAOA(t),z=state(),gmbo=(z.gmbo||z.groupMbo||{})[month()]||{},groups=Object.entries(gmbo).filter(([,v])=>v!==''&&v!=null&&Number.isFinite(Number(v))&&Number(v)>=0);if(!groups.length)return{a:applyVat(out),extra:[]};const gaps=Object.fromEntries(groups.map(([g,v])=>[g,productGap(g,Number(v))]));const start=out[0].length;groups.forEach(([g])=>out[0].push(`${g} 추가 필요액`));[...t.tBodies].flatMap(b=>[...b.rows]).forEach((r,i)=>{const row=out[i+1];if(!row)return;const name=nameOf(r);groups.forEach(([g])=>row.push(Number(gaps[g]?.[name]||0)/1e8))});return{a:applyVat(out),extra:groups.map((_,i)=>start+i)}}
-function isMoneyHeader(h){const s=String(h||'').trim();return/^\d{2}\.\d{2}$/.test(s)||/^현재\s+\d{2}\.\d{2}$/.test(s)||s.includes('부족액')||s.includes('추가 필요액')}
-function applyVat(a){if(!a.length)return a;const money=a[0].map((h,i)=>isMoneyHeader(h)?i:-1).filter(i=>i>=0);return a.map((r,ri)=>ri===0?[...r]:r.map((v,ci)=>money.includes(ci)&&typeof v==='number'?Math.round(v*1.1*10)/10:v))}
+function buildAOA(t){const out=baseAOA(t),z=state(),gmbo=(z.gmbo||z.groupMbo||{})[month()]||{},groups=Object.entries(gmbo).filter(([,v])=>v!==''&&v!=null&&Number.isFinite(Number(v))&&Number(v)>=0);if(!groups.length)return{a:out,extra:[]};const index=exportIndex(),gaps=Object.fromEntries(groups.map(([g,v])=>[g,productGap(g,Number(v),index)]));const start=out[0].length;groups.forEach(([g])=>out[0].push(`${g} 추가 필요액`));[...t.tBodies].flatMap(b=>[...b.rows]).forEach((r,i)=>{const row=out[i+1];if(!row)return;const name=nameOf(r);groups.forEach(([g])=>row.push(Number(gaps[g]?.[name]||0)/1e8))});return{a:out,extra:groups.map((_,i)=>start+i)}}
+function isMoneyHeader(h){const s=String(h||'').trim();return/^\d{2}\.\d{2}$/.test(s)||/^현재\s+\d{2}\.\d{2}$/.test(s)||/월 누계|평균|기대 누계|증감/.test(s)||s.includes('부족액')||s.includes('추가 필요액')}
+function applyVat(a){if(!a.length)return a;const money=a[0].map((h,i)=>isMoneyHeader(h)?i:-1).filter(i=>i>=0);return a.map((r,ri)=>ri===0?[...r]:r.map((v,ci)=>money.includes(ci)&&typeof v==='number'?v*1.1:v))}
 function format(ws,a,extra){const headers=a[0]||[],range=ws['!ref']?XLSX.utils.decode_range(ws['!ref']):null;if(!range)return;headers.forEach((h,c)=>{if(String(h).includes('비중'))for(let r=1;r<=range.e.r;r++){const cell=ws[XLSX.utils.encode_cell({r,c})];if(cell&&cell.t==='n')cell.z='0.0%'}if(isMoneyHeader(h))for(let r=1;r<=range.e.r;r++){const cell=ws[XLSX.utils.encode_cell({r,c})];if(cell&&cell.t==='n')cell.z='0.0'}});extra.forEach(c=>{for(let r=1;r<=range.e.r;r++){const cell=ws[XLSX.utils.encode_cell({r,c})];if(cell&&cell.t==='n')cell.z='0.0'}});ws['!cols']=headers.map((h,c)=>({wch:Math.min(36,Math.max(10,String(h).length+2,...a.slice(1).map(r=>String(r[c]??'').length+2)))}))}
-async function exportVendor(btn){try{btn.disabled=true;btn.textContent='생성중…';await loadX();const t=$('#vendorTable'),{a,extra}=buildAOA(t),ws=XLSX.utils.aoa_to_sheet(a);format(ws,a,extra);window.SFSalesPace.formatWorksheet(ws,a[0]||[],XLSX);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'권역_업체현황');XLSX.writeFile(wb,`${safe('권역_업체현황')}_${month()||'전체'}.xlsx`)}finally{btn.disabled=false;btn.textContent='Excel'}}
-function install(){const t=$('#vendorTable'),sec=t?.closest('section.panel'),btn=sec?.querySelector('.head .export-btn');if(!btn||btn.dataset.v48==='2')return;const b=btn.cloneNode(true);b.dataset.v48='2';btn.replaceWith(b);b.onclick=()=>exportVendor(b)}
-let pending=false;
-function scheduleInstall(){
-  if(pending)return;
-  pending=true;
-  setTimeout(()=>{pending=false;install()},80);
-}
-new MutationObserver(scheduleInstall).observe(document.body,{subtree:true,childList:true});
-scheduleInstall();
+async function exportVendor(btn){try{btn.disabled=true;btn.textContent='생성중…';await loadX();const t=$('#vendorTable'),{a,extra}=buildAOA(t),ws=XLSX.utils.aoa_to_sheet(a);format(ws,a,extra);window.SFSalesPace.formatWorksheet(ws,a[0]||[],XLSX);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'권역_업체현황');
+ const gross=applyVat(a),vatSheet=XLSX.utils.aoa_to_sheet(gross);
+ format(vatSheet,gross,extra);window.SFSalesPace.formatWorksheet(vatSheet,gross[0]||[],XLSX);
+ XLSX.utils.book_append_sheet(wb,vatSheet,'금액 10% 가산_참고');
+ XLSX.writeFile(wb,`${safe('권역_업체현황')}_${month()||'전체'}.xlsx`)}finally{btn.disabled=false;btn.textContent='Excel'}}
+function install(){const t=$('#vendorTable'),sec=t?.closest('section.panel'),btn=sec?.querySelector('.head .export-btn');if(!btn||btn.dataset.v48==='2')return;const b=btn.cloneNode(true);b.dataset.v48='2';b.title='화면 기준과 금액 10% 가산 기준을 두 시트로 저장';btn.replaceWith(b);b.onclick=()=>exportVendor(b)}
+install();
+window.addEventListener('sf-detail-shell-ready',install);
 })();
 },
 "detail-shell-v61.js": function () {
 (()=>{'use strict';
 const $=s=>document.querySelector(s),N=v=>Number(v||0),X=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const KEY=['백제약품영등포지점','백제약품(주)영남본부','대전백제약품','백제약품(주)원주지점','(주)인천약품','(주)복산나이스','유진약품(주)','아이팜코리아(주)'];
-function rows(){let up=[];try{const z=JSON.parse(localStorage.getItem('sales_forecast_v16')||localStorage.getItem('sales_forecast_v15')||'{}');up=z.up||z.uploadRows||z.uploads||[]}catch(e){}if(!Array.isArray(up)||!up.length)up=window.__SF_SHARED_UPLOADS||[];const u=up.map(r=>({d:r.d||r.date,v:r.v||r.vendor||'',g:r.g||r.productGroup||'미분류',a:N(r.a??r.amount)})),rep=new Set(u.map(r=>r.d)),seed=(window.SEED_DATA?.dailyRecords||[]).map(r=>({d:r.date,v:r.vendor||'',g:r.productGroup||'미분류',a:N(r.amount)}));return seed.filter(r=>!rep.has(r.d)).concat(u)}
-function scope(rs,v){if(!v)return rs;if(v==='권역 외 업체')return rs.filter(r=>!KEY.includes(r.v));if(v==='백제약품 전체 합계')return rs.filter(r=>KEY.slice(0,4).includes(r.v));return rs.filter(r=>r.v===v)}
+// Index the first month in which each group and vendor appear once per upload.
+let optionsIndex;
+function choices() {
+ const seed=window.SEED_DATA?.dailyRecords||[];
+ let state={};
+ try{state=localStorage.salesSnapshot?.()||JSON.parse(localStorage.getItem('sales_forecast_v16')||localStorage.getItem('sales_forecast_v15')||'{}')}catch{}
+ let up=state.up||state.uploadRows||state.uploads;
+ if(!up?.length)up=window.__SF_SHARED_UPLOADS||null;
+ if(optionsIndex?.seed===seed&&optionsIndex.up===up)return optionsIndex;
+ const groups=new Map(),replaced=new Set((up||[]).map(r=>r.d||r.date));
+ function add(r){
+  const m=(r.d||r.date||'').slice(0,7),g=r.g||r.productGroup||'미분류',v=r.v||r.vendor;
+  if(!m||!v)return;
+  if(!groups.has(g))groups.set(g,{first:m,vendors:new Map()});
+  const entry=groups.get(g);
+  if(m<entry.first)entry.first=m;
+  if(!entry.vendors.has(v)||entry.vendors.get(v)>m)entry.vendors.set(v,m);
+ }
+ for(const r of seed)if(!replaced.has(r.date))add(r);
+ for(const r of up||[])add(r);
+ return optionsIndex={seed,up,groups};
+}
 function populateGroups(){
  const m=$('#month')?.value||'',g=$('#v51Group');if(!g)return;
  const old=g.value;
- const gs=[...new Set(rows().filter(r=>r.d?.slice(0,7)<=m).map(r=>r.g).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ko'));
+ const gs=[...choices().groups].filter(([,entry])=>entry.first<=m).map(([g])=>g).sort((a,b)=>a.localeCompare(b,'ko'));
  g.innerHTML='<option value="">전체 제품군</option>'+gs.map(x=>`<option value="${X(x)}">${X(x)}</option>`).join('');
  if(old&&!gs.includes(old)){const option=document.createElement('option');option.value=old;option.textContent=old;g.appendChild(option)}
  if(old)g.value=old;
 }
 function populateVendors(){
  const m=$('#month')?.value||'',g=$('#v51Group')?.value||'',v=$('#v51Vendor');if(!v)return;
- const old=v.value,available=new Set(rows().filter(r=>r.d?.slice(0,7)<=m&&(!g||r.g===g)).map(r=>r.v).filter(Boolean));
+ const old=v.value,available=new Set();
+ for(const [v,first] of choices().groups.get(g)?.vendors||[])if(first<=m)available.add(v);
  const vendors=g?[...available].sort((a,b)=>{const ia=KEY.indexOf(a),ib=KEY.indexOf(b);return ia>=0&&ib>=0?ia-ib:ia>=0?-1:ib>=0?1:a.localeCompare(b,'ko')}):KEY;
  const showBaekje=!g||KEY.slice(0,4).some(x=>available.has(x));
  const showOutside=!g||[...available].some(x=>!KEY.includes(x));
@@ -1304,7 +1577,7 @@ function populateVendors(){
  if([...v.options].some(o=>o.value===old))v.value=old;
 }
 function install(){const table=$('#detailTable'),panel=table?.closest('section.panel');if(!panel)return;panel.dataset.v61Shell='1';const h=panel.querySelector('.head h3'),p=panel.querySelector('.head p');if(h)h.innerHTML='<span class="hierarchy-level">3단계</span> SKU 월별 비교';if(p)p.textContent='상단과 같은 제품군으로 SKU별 월별 실적을 확인합니다. 제품군을 먼저 선택하고 업체를 좁혀 보세요.';panel.querySelectorAll('.tabs,.scope-tools,.v50-tools,.v51-tools,.v51-current-head,.v51-current-wrap,.v51-compare-head,.v51-compare-wrap').forEach(x=>x.remove());table.style.display='none';let tools=panel.querySelector('.v61-detail-tools');if(!tools){tools=document.createElement('div');tools.className='v61-detail-tools';tools.style.cssText='display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0 12px';tools.innerHTML=`<label style="font-size:11px;color:#91a9c1;font-weight:800">제품군<select id="v51Group" style="width:100%;margin-top:5px;padding:9px;border-radius:9px;border:1px solid #31506b;background:#071522;color:#eef6ff"><option value="">전체 제품군</option></select></label><label style="font-size:11px;color:#91a9c1;font-weight:800">업체<select id="v51Vendor" style="width:100%;margin-top:5px;padding:9px;border-radius:9px;border:1px solid #31506b;background:#071522;color:#eef6ff"><option value="">전체 업체</option>${KEY.map(v=>`<option value="${X(v)}">${X(v)}</option>`).join('')}<option value="백제약품 전체 합계">백제약품 전체 합계</option><option value="권역 외 업체">권역 외 업체</option></select></label>`;panel.querySelector('.head')?.insertAdjacentElement('afterend',tools)}let wrap=panel.querySelector('.v61-detail-wrap');if(!wrap){wrap=document.createElement('div');wrap.className='table v61-detail-wrap';wrap.innerHTML='<table id="v51CompareTable"></table>';tools.insertAdjacentElement('afterend',wrap)}const oldCompare=$('#compareTable')?.closest('section.panel');if(oldCompare)oldCompare.style.display='none';populateGroups();populateVendors();window.__sfPopulateSkuGroups=populateGroups;window.dispatchEvent(new Event('sf-detail-shell-ready'));const g=$('#v51Group');if(g&&!g.dataset.bound61){g.dataset.bound61='1';g.addEventListener('change',populateVendors)}window.__SF_DETAIL_V61_READY=true}
-install();document.addEventListener('change',e=>{if(e.target?.id==='month')requestAnimationFrame(()=>{install();populateGroups()})});window.addEventListener('sf-core-ready',()=>requestAnimationFrame(install),{once:true});window.addEventListener('sf-data-refreshed',()=>requestAnimationFrame(install));
+install();document.addEventListener('change',e=>{if(e.target?.id==='month'){populateGroups();populateVendors()}});window.addEventListener('sf-core-ready',()=>requestAnimationFrame(install),{once:true});window.addEventListener('sf-data-refreshed',()=>{optionsIndex=null;install()});
 })();
 
 },
@@ -1331,10 +1604,29 @@ const destinations=[
   ['mbo','제품군 MBO',()=>panel('#groupTargetTable')],
   ['sku','3단계 SKU',()=>panel('#v51CompareTable')]
 ];
+const shortName={overview:'요약',radar:'전망',vendor:'업체',group:'제품군',mbo:'MBO',sku:'SKU'};
+let activeSection='';
+const inView=new Map();
+function markCurrent(current){
+ if(!current||current===activeSection)return;
+ activeSection=current;
+ for(const b of document.querySelectorAll('#sfSectionNav button'))b.setAttribute('aria-current',String(b.dataset.sfJump===current));
+}
+function updateSection(){
+ const bottom=window.scrollY+window.innerHeight>=document.documentElement.scrollHeight-4;
+ const section=destinations.find(([, , resolve])=>inView.get(resolve()));
+ markCurrent(bottom&&panel('#v51CompareTable')?'sku':section?.[0]);
+}
+const track=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+ for (const entry of entries) inView.set(entry.target,entry.isIntersecting);
+ updateSection();
+},{rootMargin:'-65px 0px -55% 0px'}):null;
+if(track)document.addEventListener('scrollend',updateSection);
 function navigation(){
   const cards=$('#cards');if(!cards)return;let nav=$('#sfSectionNav');
-  if(!nav){nav=document.createElement('nav');nav.id='sfSectionNav';nav.className='sf-section-nav';nav.setAttribute('aria-label','대시보드 구역 바로가기');const label=document.createElement('span');label.className='sf-nav-label';label.textContent='바로가기';nav.appendChild(label);for(const[key,text]of destinations){const b=document.createElement('button');b.type='button';b.dataset.sfJump=key;b.textContent=text;nav.appendChild(b)}($('#sfOverviewHead')||cards).insertAdjacentElement('beforebegin',nav)}
-  for(const[key,,resolve]of destinations){const target=resolve(),button=nav.querySelector('[data-sf-jump="'+key+'"]');if(button)button.hidden=!target;if(target){target.classList.add('sf-jump-target');target.setAttribute('tabindex','-1')}}
+  if(!nav){nav=document.createElement('nav');nav.id='sfSectionNav';nav.className='sf-section-nav';nav.setAttribute('aria-label','대시보드 구역 바로가기');const label=document.createElement('span');label.className='sf-nav-label';label.textContent='바로가기';nav.appendChild(label);for(const[key,text]of destinations){const b=document.createElement('button');b.type='button';b.dataset.sfJump=key;b.setAttribute('aria-label',text);b.setAttribute('aria-current',String(key==='overview'));
+ b.innerHTML='<span class="sf-nav-long">'+text+'</span><span class="sf-nav-short">'+shortName[key]+'</span>';nav.appendChild(b)}($('#sfOverviewHead')||cards).insertAdjacentElement('beforebegin',nav)}
+  for(const[key,,resolve]of destinations){const target=resolve(),button=nav.querySelector('[data-sf-jump="'+key+'"]');if(button)button.hidden=!target;if(target){track?.observe(target);target.classList.add('sf-jump-target');target.setAttribute('tabindex','-1')}}
 }
 function applyGroupSearch(){
   const input=$('#sfGroupSearch'),count=$('#sfGroupSearchCount'),clear=$('#sfGroupSearchClear'),note=$('#sfGroupSearchEmpty');if(!input)return;
@@ -1348,13 +1640,13 @@ function groupSearch(){
   const sec=panel('#groupTable'),table=sec?.querySelector('.table');if(!sec||!table)return;
   if(!$('#sfGroupSearch')){const bar=document.createElement('div');bar.className='sf-group-filter';bar.innerHTML='<label for="sfGroupSearch">제품군 찾기 <input id="sfGroupSearch" type="search" placeholder="예: 릭시아나" autocomplete="off" aria-controls="groupTable" aria-describedby="sfGroupSearchCount"></label><button id="sfGroupSearchClear" type="button" hidden>검색 지우기</button><span id="sfGroupSearchCount" class="sf-group-count" role="status" aria-live="polite"></span>';table.insertAdjacentElement('beforebegin',bar);const note=document.createElement('p');note.id='sfGroupSearchEmpty';note.className='sf-group-filter-note';note.hidden=true;bar.insertAdjacentElement('afterend',note)}applyGroupSearch();
 }
-document.addEventListener('click',e=>{const jump=e.target.closest('[data-sf-jump]');if(jump){const target=destinations.find(([key])=>key===jump.dataset.sfJump)?.[2]();if(target){target.scrollIntoView({behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});target.focus({preventScroll:true})}return}if(e.target.closest('#sfGroupSearchClear')){const input=$('#sfGroupSearch');if(input){input.value='';applyGroupSearch();window.sfRefreshGroupForecastItems?.();input.focus()}}});
+document.addEventListener('click',e=>{const jump=e.target.closest('[data-sf-jump]');if(jump){const target=destinations.find(([key])=>key===jump.dataset.sfJump)?.[2]();if(target){markCurrent(jump.dataset.sfJump);window.sfPrepareSection?.(jump.dataset.sfJump);target.scrollIntoView({behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});target.focus({preventScroll:true})}return}if(e.target.closest('#sfGroupSearchClear')){const input=$('#sfGroupSearch');if(input){input.value='';applyGroupSearch();window.sfRefreshGroupForecastItems?.();input.focus()}}});
 document.addEventListener('input',e=>{if(e.target?.id==='sfGroupSearch'){applyGroupSearch();window.sfRefreshGroupForecastItems?.()}});
 window.addEventListener('sf-product-table-rendered',groupSearch);
 window.addEventListener('sf-radar-rendered',navigation);
 window.addEventListener('sf-layout-updated',()=>{navigation();groupSearch()});
 window.addEventListener('sf-detail-shell-ready',()=>requestAnimationFrame(arrange));
-arrange();window.addEventListener('sf-core-ready',()=>requestAnimationFrame(arrange),{once:true});window.addEventListener('sf-v61-ready',()=>requestAnimationFrame(arrange),{once:true});document.addEventListener('change',e=>{if(e.target?.id==='month')requestAnimationFrame(arrange)});
+arrange();
 })();
 
 },
@@ -1387,14 +1679,15 @@ const KEY=['백제약품영등포지점','백제약품(주)영남본부','대전
 const REGION={'백제약품영등포지점':'수도권2,3','백제약품(주)영남본부':'경남','대전백제약품':'충청','백제약품(주)원주지점':'강원','(주)인천약품':'수도권1','(주)복산나이스':'수도권4,부산','유진약품(주)':'전라','아이팜코리아(주)':'대구'};
 const STORE='sales_forecast_v16',CLOSE_KEY='sales_forecast_vendor_closed_v66';
 const $=s=>document.querySelector(s),N=v=>Number(v||0);
-const W=v=>(N(v)/1e8).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:1});
-const E1=v=>Math.round((N(v)/1e8)*10)/10;
+const W=v=>window.SFSalesPace.decimal(N(v)/1e8);
+const E1=v=>Math.round(N(v)/1e7)/10||0;
 const PC=v=>window.SFSalesPace.formatRate(v);
 const X=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const EMPTY_ROWS=[],EMPTY_MONTH={total:0,daily:{},latest:''};
 let renderTimer=null,dataCache=null,stateSource,stateCache={};
 
 function state(){
+ if(localStorage.salesSnapshot)return localStorage.salesSnapshot();
   try{
     const raw=localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}';
     if(raw!==stateSource){stateSource=raw;stateCache={};stateCache=JSON.parse(raw)||{}}
@@ -1459,16 +1752,18 @@ function analyze(z=state(),index=data(z)){
   const mboMet=mbo>0&&current>=mbo,recent3Months=hist.slice(-3);
   const recent3CloseAvg=recent3Months.length?recent3Months.reduce((s,x)=>s+total(x),0)/recent3Months.length:0;
   const bcur=biz(m),elapsedBiz=Math.max(1,bcur.filter(d=>d<=last).length);
-  const boundary=window.__sfBoundaryAdjust({current,mbo,recentAvg:recent3CloseAvg,rawProgress:progress,
+  const engine=window.__SF_FORECAST_V81;
+  const sameMonth=engine?.month===m&&engine.date===last&&engine.effectiveCurrent===current&&engine.mbo===mbo;
+  const boundary=sameMonth?engine.boundary:window.__sfBoundaryAdjust({current,mbo,recentAvg:recent3CloseAvg,rawProgress:progress,
     histProgress:progressVals,historySamples,elapsedBiz,totalBiz:bcur.length,allClosed,pastMonth:m<allMonths.at(-1)});
   const {forecast,rawForecast,finalized,paceRate:forecastRate}=boundary;
   const remain=mbo?Math.max(0,mbo-current):0,remainingBiz=finalized?0:bcur.filter(d=>d>last).length,needDaily=finalized?0:(remain>0?(remainingBiz?remain/remainingBiz:remain):0),forecastVsRecent3=recent3CloseAvg&&forecast!=null?forecast/recent3CloseAvg:null;
   const {vendors:curV,groups:curG}=entitiesAt(index.byMonth.get(m),last);
   const histV={},histG={};
   for(const h of hist){const {vendors,groups}=entitiesAt(index.byMonth.get(h),cuts[h]);histV[h]=vendors;histG[h]=groups}
-  const vendorStatus=KEY.map(name=>{const expected=hist.reduce((s,h)=>s+N(histV[h]?.[name]),0)/hist.length,now=N(curV[name]),q=classify(now,expected),isClosed=closed.has(name);return{name,region:REGION[name]||'',expected,now,diff:now-expected,ratio:expected?now/expected:0,signal:isClosed?'마감완료':(q?.signal||'정상'),tone:isClosed?'closed':(q?.tone||'good'),closed:isClosed}});
+  const vendorStatus=KEY.map(name=>{const expected=hist.reduce((s,h)=>s+N(histV[h]?.[name]),0)/hist.length,now=N(curV[name]),q=classify(now,expected),isClosed=closed.has(name);return{name,region:REGION[name]||'',expected,now,diff:now-expected,ratio:expected>0?now/expected:null,signal:isClosed?'마감완료':(q?.signal||'정상'),tone:isClosed?'closed':(q?.tone||'good'),closed:isClosed}});
   const names=[...new Set(Object.keys(curG).concat(hist.flatMap(h=>Object.keys(histG[h]||{}))))];
-  const groupIssues=names.map(name=>{const expected=hist.reduce((s,h)=>s+N(histG[h]?.[name]),0)/hist.length,now=N(curG[name]),q=classify(now,expected);return q?{name,expected,now,diff:now-expected,ratio:expected?now/expected:0,signal:q.signal,tone:q.tone,score:q.score}:null}).filter(Boolean).sort((a,b)=>b.score-a.score);
+  const groupIssues=names.map(name=>{const expected=hist.reduce((s,h)=>s+N(histG[h]?.[name]),0)/hist.length,now=N(curG[name]),q=classify(now,expected);return q?{name,expected,now,diff:now-expected,ratio:expected>0?now/expected:null,signal:q.signal,tone:q.tone,score:q.score}:null}).filter(Boolean).sort((a,b)=>b.score-a.score);
   let closeSignal='관찰',closeTone='neutral';
   if(finalized){if(mbo&&!mboMet){closeSignal='마감완료 · MBO 미달';closeTone='warn'}else if(mboMet){closeSignal='MBO 달성';closeTone='good'}else{closeSignal='마감완료';closeTone='good'}}
   else if(mbo){if(forecastRate!=null&&forecastRate<.95){closeSignal='위험';closeTone='bad'}else if(forecastRate!=null&&forecastRate<1){closeSignal='주의';closeTone='warn'}else if(forecastVsRecent3!=null&&forecastVsRecent3<.9){closeSignal='추세 주의';closeTone='warn'}else{closeSignal='모형상 목표 이상';closeTone='good'}}else closeSignal='MBO 미입력';
@@ -1496,39 +1791,39 @@ function issueTable(items){if(!items.length)return'<div class="sf-radar-empty">�
 function trendSvg(a,index=data()){
   const hist=a.displayHist?.length?a.displayHist:a.hist,vals=hist.map(m=>({m,v:index.byMonth.get(m)?.total||0})),forecast=a.forecast??a.current,showForecast=!a.finalized&&forecast!=null&&Math.abs(forecast-a.current)>5e6,target=a.mbo||0,avg=a.recent3CloseAvg||0;
   const rolling=vals.map((p,i)=>{const q=vals.slice(Math.max(0,i-2),i+1);return q.reduce((s,x)=>s+x.v,0)/Math.max(1,q.length)});
-  const refs=[...vals.map(x=>x.v),...rolling,a.current,avg,target,showForecast?forecast:0].filter(v=>Number.isFinite(v)&&v>0),maxV=Math.max(1,...refs)*1.14,w=Math.max(980,(vals.length+1)*132),h=296,padL=58,padR=28,padT=28,padB=42,plotH=h-padT-padB,plotW=w-padL-padR,n=vals.length+1,step=plotW/Math.max(1,n),x=i=>padL+step*i+step/2,y=v=>padT+plotH-(Math.max(0,v)/maxV)*plotH,label=v=>window.SFSalesPace.formatAmount(v,target)+'억',baseY=y(0),barW=Math.min(56,step*.46),curX=x(n-1),curY=y(a.current),forecastY=y(forecast);
-  const currentRate=target?a.current/target:null,forecastRate=target&&forecast!=null?forecast/target:null,deltaMbo=target?(E1(a.current)-E1(target))*1e8:null,deltaAvg=avg?(E1(a.current)-E1(avg))*1e8:null,sign=v=>v>0?'+':'',pct=PC,labelsClose=showForecast&&Math.abs(curY-forecastY)<24,clampLabel=v=>Math.max(12,Math.min(h-padB-5,v)),currentLabelY=clampLabel(labelsClose?(forecastY<curY?curY+17:curY-11):curY-12),forecastLabelY=clampLabel(labelsClose?(forecastY<curY?forecastY-10:forecastY+17):forecastY-10);
+  const refs=[...vals.map(x=>x.v),...rolling,a.current,avg,target,showForecast?forecast:0].filter(v=>Number.isFinite(v)&&v>0),maxV=Math.max(1,...refs)*1.14,w=Math.max(560,(vals.length+1)*85),h=226,padL=58,padR=28,padT=28,padB=42,plotH=h-padT-padB,plotW=w-padL-padR,n=vals.length+1,step=plotW/Math.max(1,n),x=i=>padL+step*i+step/2,y=v=>padT+plotH-(Math.max(0,v)/maxV)*plotH,label=v=>window.SFSalesPace.formatAmount(v,target)+'억',baseY=y(0),barW=Math.min(56,step*.46),curX=x(n-1),curY=y(a.current),forecastY=y(forecast);
+  const currentRate=target?a.current/target:null,forecastRate=target&&forecast!=null?forecast/target:null,deltaMbo=target?E1(a.current-target)*1e8:null,deltaAvg=avg?E1(a.current-avg)*1e8:null,sign=v=>v>0?'+':'',pct=PC,labelsClose=showForecast&&Math.abs(curY-forecastY)<24,clampLabel=v=>Math.max(12,Math.min(h-padB-5,v)),currentLabelY=clampLabel(labelsClose?(forecastY<curY?curY+17:curY-11):curY-12),forecastLabelY=clampLabel(labelsClose?(forecastY<curY?forecastY-10:forecastY+17):forecastY-10);
   let svg='<div class="sf-radar-viz-chips"><span class="sf-radar-viz-chip actual">현재 <b>'+label(a.current)+'</b></span>'+(showForecast?'<span class="sf-radar-viz-chip forecast">예상 <b>'+label(forecast)+'</b></span>':'')+(target?'<span class="sf-radar-viz-chip target">MBO <b>'+label(target)+'</b></span>':'')+(avg?'<span class="sf-radar-viz-chip">최근 3M <b>'+label(avg)+'</b></span>':'')+'</div>';
   svg+='<div class="sf-radar-trend-scroll"><svg class="sf-radar-main-svg" viewBox="0 0 '+w+' '+h+'" style="min-width:'+w+'px" role="img" aria-label="월별 확정 마감 막대, 3개월 이동평균, 현재 누계, 예상 마감과 MBO 기준 비교"><defs><linearGradient id="sfHist105" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#8191A5"/><stop offset="100%" stop-color="#435268"/></linearGradient><linearGradient id="sfCurrent105" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#2DD4BF"/><stop offset="100%" stop-color="#0F9F93"/></linearGradient></defs>';
   [0,.25,.5,.75,1].forEach(k=>{const v=maxV*k,yy=y(v);svg+='<line x1="'+padL+'" x2="'+(w-padR)+'" y1="'+yy+'" y2="'+yy+'" stroke="rgba(148,163,184,'+(k===0?'.18':'.10')+')" stroke-width="1"/><text x="'+(padL-8)+'" y="'+(yy+3)+'" text-anchor="end" fill="#667B91" font-size="8.5">'+W(v)+'</text>'});
   if(avg){const yy=y(avg);svg+='<line x1="'+padL+'" x2="'+(w-padR)+'" y1="'+yy+'" y2="'+yy+'" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="2 5" opacity=".58"/>'}
   if(target){const yy=y(target);svg+='<line x1="'+padL+'" x2="'+(w-padR)+'" y1="'+yy+'" y2="'+yy+'" stroke="#FBBF24" stroke-width="1.6" stroke-dasharray="7 5"/>'}
-  vals.forEach((p,i)=>{const xx=x(i),yy=y(p.v),hh=Math.max(2,baseY-yy);svg+='<rect x="'+(xx-barW/2)+'" y="'+yy+'" width="'+barW+'" height="'+hh+'" rx="7" fill="url(#sfHist105)" opacity=".86"/><text x="'+xx+'" y="'+(h-13)+'" text-anchor="middle" fill="#8297AC" font-size="10">'+p.m.slice(2).replace('-','.')+'</text>'});
+  vals.forEach((p,i)=>{const xx=x(i),yy=y(p.v),hh=Math.max(2,baseY-yy);svg+='<rect x="'+(xx-barW/2)+'" y="'+yy+'" width="'+barW+'" height="'+hh+'" rx="7" fill="url(#sfHist105)" opacity=".86"/><text x="'+xx+'" y="'+(h-13)+'" text-anchor="middle" fill="#b5c5db" font-size="11">'+p.m.slice(2).replace('-','.')+'</text>'});
   if(rolling.length){const pts=rolling.map((v,i)=>x(i)+','+y(v)).join(' ');svg+='<polyline points="'+pts+'" fill="none" stroke="#818CF8" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>'+rolling.map((v,i)=>'<circle cx="'+x(i)+'" cy="'+y(v)+'" r="3.1" fill="#111827" stroke="#A5B4FC" stroke-width="1.5"/>').join('')}
-  vals.forEach((p,i)=>{const xx=x(i),yy=y(p.v);svg+='<text x="'+xx+'" y="'+Math.max(12,yy-8)+'" text-anchor="middle" fill="#F1F5F9" stroke="#07111F" stroke-width="3.2" paint-order="stroke fill" stroke-linejoin="round" font-size="9.8" font-weight="800">'+W(p.v)+'</text>'});
+  vals.forEach((p,i)=>{const xx=x(i),yy=y(p.v);svg+='<text x="'+xx+'" y="'+Math.max(12,yy-8)+'" text-anchor="middle" fill="#F1F5F9" stroke="#07111F" stroke-width="3.2" paint-order="stroke fill" stroke-linejoin="round" font-size="11.5" font-weight="800">'+W(p.v)+'</text>'});
   const currentH=Math.max(2,baseY-curY);svg+='<rect x="'+(curX-barW/2)+'" y="'+curY+'" width="'+barW+'" height="'+currentH+'" rx="8" fill="url(#sfCurrent105)"/>';
   if(showForecast&&forecast>a.current){const top=forecastY,hh=Math.max(2,curY-top);svg+='<rect x="'+(curX-barW/2)+'" y="'+top+'" width="'+barW+'" height="'+hh+'" rx="8" fill="rgba(56,189,248,.12)" stroke="#38BDF8" stroke-width="1.3" stroke-dasharray="4 3"/>'}
   svg+='<circle cx="'+curX+'" cy="'+curY+'" r="8" fill="rgba(20,184,166,.16)"/><circle cx="'+curX+'" cy="'+curY+'" r="4.5" fill="#14B8A6" stroke="#99F6E4" stroke-width="1.3"/><text x="'+curX+'" y="'+currentLabelY+'" text-anchor="middle" fill="#D9FFF9" stroke="#04101D" stroke-width="4" paint-order="stroke fill" stroke-linejoin="round" font-size="10.8" font-weight="900">'+W(a.current)+'</text><text x="'+curX+'" y="'+(h-13)+'" text-anchor="middle" fill="#5EEAD4" stroke="#07111F" stroke-width="2.4" paint-order="stroke fill" font-size="10.5" font-weight="900">'+a.month.slice(2).replace('-','.')+'</text>';
-  if(showForecast){svg+='<circle cx="'+curX+'" cy="'+forecastY+'" r="6.5" fill="#0F172A" stroke="#38BDF8" stroke-width="2"/><text x="'+curX+'" y="'+forecastLabelY+'" text-anchor="middle" fill="#BAE6FD" stroke="#04101D" stroke-width="3.6" paint-order="stroke fill" stroke-linejoin="round" font-size="9.8" font-weight="900">'+window.SFSalesPace.formatAmount(forecast,target)+'</text>'}
+  if(showForecast){svg+='<circle cx="'+curX+'" cy="'+forecastY+'" r="6.5" fill="#0F172A" stroke="#38BDF8" stroke-width="2"/><text x="'+curX+'" y="'+forecastLabelY+'" text-anchor="middle" fill="#BAE6FD" stroke="#04101D" stroke-width="3.6" paint-order="stroke fill" stroke-linejoin="round" font-size="11.5" font-weight="900">'+window.SFSalesPace.formatAmount(forecast,target)+'</text>'}
   if(a.finalized)svg+='<text x="'+curX+'" y="'+Math.min(h-padB-5,curY+18)+'" text-anchor="middle" fill="#86EFAC" font-size="8.5" font-weight="800">마감완료</text>';
   svg+='</svg></div>';
 
   const r1=30,circ=2*Math.PI*r1,curDash=Math.max(0,Math.min(1,currentRate||0))*circ,fcDash=Math.max(0,Math.min(1,forecastRate||0))*circ;
   const scaleMax=Math.max(1,a.current,forecast||0,target||0,avg||0)*1.08,curP=Math.min(100,a.current/scaleMax*100),fcP=Math.min(100,(forecast||a.current)/scaleMax*100),mboP=target?Math.min(100,target/scaleMax*100):0,avgP=avg?Math.min(100,avg/scaleMax*100):0;
   const varianceMax=Math.max(1,Math.abs(deltaMbo||0),Math.abs(deltaAvg||0)),deltaRow=(name,val)=>{if(val==null)return '<div class="sf-radar-delta-row"><span>'+name+'</span><div class="sf-radar-delta-track"></div><b>-</b></div>';const wp=Math.min(48,Math.abs(val)/varianceMax*48),cls=val>=0?'pos':'neg';return '<div class="sf-radar-delta-row"><span>'+name+'</span><div class="sf-radar-delta-track"><i class="sf-radar-delta-bar '+cls+'" style="width:'+wp+'%"></i></div><b class="'+cls+'">'+sign(val)+label(val)+'</b></div>'};
-  const bridgeMax=Math.max(1,a.current,forecast||0,target||0),bh=58,by=v=>76-(Math.max(0,v)/bridgeMax)*bh,add=Math.max(0,(forecast||a.current)-a.current),gap=target?(E1(forecast||a.current)-E1(target))*1e8:null;
+  const bridgeMax=Math.max(1,a.current,forecast||0,target||0),bh=58,by=v=>76-(Math.max(0,v)/bridgeMax)*bh,add=Math.max(0,(forecast||a.current)-a.current),gap=target?E1((forecast??a.current)-target)*1e8:null;
   let bridge='<svg class="sf-radar-bridge-svg" viewBox="0 0 250 86" role="img" aria-label="현재 누계에서 예상 추가 매출을 거쳐 예상 마감으로 이어지는 브리지"><line x1="14" x2="238" y1="76" y2="76" stroke="rgba(148,163,184,.20)"/>';
   if(target){const ty=by(target);bridge+='<line x1="14" x2="238" y1="'+ty+'" y2="'+ty+'" stroke="#FBBF24" stroke-dasharray="5 4"/>'}
   const yCur=by(a.current),yFc=by(forecast||a.current);bridge+='<rect x="26" y="'+yCur+'" width="42" height="'+Math.max(2,76-yCur)+'" rx="5" fill="#14B8A6"/><text x="47" y="84" text-anchor="middle" fill="#8297AC" font-size="7.5">현재</text>';
   if(showForecast&&add>0){bridge+='<rect x="103" y="'+yFc+'" width="42" height="'+Math.max(2,yCur-yFc)+'" rx="5" fill="rgba(56,189,248,.38)" stroke="#38BDF8" stroke-dasharray="3 2"/><line x1="68" x2="103" y1="'+yCur+'" y2="'+yCur+'" stroke="#64748B" stroke-dasharray="3 3"/><text x="124" y="84" text-anchor="middle" fill="#8297AC" font-size="7.5">예상 추가</text>'}
   bridge+='<rect x="180" y="'+yFc+'" width="42" height="'+Math.max(2,76-yFc)+'" rx="5" fill="#38BDF8"/><text x="201" y="84" text-anchor="middle" fill="#8297AC" font-size="7.5">'+(a.finalized?'최종':'예상')+'</text></svg>';
 
-  svg+='<div class="sf-radar-viz-grid">'+
+  svg+='<details class="sf-more-charts"><summary>달성률과 목표 편차 상세</summary><div class="sf-radar-viz-grid">'+
     '<div class="sf-radar-viz-card"><div class="t"><span>MBO 달성 게이지</span><b>'+(currentRate==null?'-':pct(currentRate))+'</b></div><div class="sf-radar-ring-wrap"><svg class="sf-radar-ring" viewBox="0 0 80 80"><circle cx="40" cy="40" r="30" fill="none" stroke="#1F3145" stroke-width="8"/>'+(target?'<circle cx="40" cy="40" r="30" fill="none" stroke="#38BDF8" stroke-width="8" stroke-linecap="round" stroke-dasharray="'+fcDash+' '+(circ-fcDash)+'" transform="rotate(-90 40 40)" opacity=".45"/><circle cx="40" cy="40" r="23" fill="none" stroke="#193044" stroke-width="7"/><circle cx="40" cy="40" r="23" fill="none" stroke="#14B8A6" stroke-width="7" stroke-linecap="round" stroke-dasharray="'+(Math.max(0,Math.min(1,currentRate||0))*2*Math.PI*23)+' '+(2*Math.PI*23-Math.max(0,Math.min(1,currentRate||0))*2*Math.PI*23)+'" transform="rotate(-90 40 40)"/>':'')+'<text x="40" y="43" text-anchor="middle" fill="#E2E8F0" font-size="11" font-weight="900">'+(currentRate==null?'-':PC(currentRate))+'</text></svg><div class="sf-radar-ring-kpis"><span>현재<b class="teal">'+(currentRate==null?'-':pct(currentRate))+'</b></span><span>'+(a.finalized?'최종':'예상')+'<b class="cyan">'+(forecastRate==null?'-':pct(forecastRate))+'</b></span></div></div><div class="n">안쪽 링=현재, 바깥 링='+(a.finalized?'최종':'예상')+' MBO 달성률</div></div>'+
     '<div class="sf-radar-viz-card"><div class="t"><span>현재 → 예상 포지션</span><b>'+label(a.current)+' → '+label(forecast||a.current)+'</b></div><div class="sf-radar-bullet-labels"><span>0</span><span>'+label(scaleMax)+'</span></div><div class="sf-radar-bullet-track"><i class="sf-radar-bullet-forecast" style="width:'+fcP+'%"></i><i class="sf-radar-bullet-current" style="width:'+curP+'%"></i>'+(target?'<i class="sf-radar-bullet-marker target" style="left:'+mboP+'%"></i>':'')+(avg?'<i class="sf-radar-bullet-marker avg" style="left:'+avgP+'%"></i>':'')+'</div><div class="sf-radar-bullet-legend"><span><i class="c"></i>현재</span><span><i class="f"></i>'+(a.finalized?'최종':'예상')+'</span>'+(target?'<span><i class="m"></i>MBO</span>':'')+(avg?'<span><i class="a"></i>최근3M</span>':'')+'</div><div class="n">한 축에서 현재·예상·MBO·최근 평균의 위치를 바로 비교합니다.</div></div>'+
     '<div class="sf-radar-viz-card"><div class="t"><span>현재 편차</span><b>0 기준 좌/우</b></div><div class="sf-radar-delta-list">'+deltaRow('MBO 대비',deltaMbo)+deltaRow('3M 대비',deltaAvg)+'</div><div class="n">왼쪽=부족, 오른쪽=초과. 금액 편차의 방향과 크기를 표시합니다.</div></div>'+
     '<div class="sf-radar-viz-card"><div class="t"><span>Forecast Bridge</span><b>'+(gap==null?'-':(gap>=0?'+':'')+label(gap))+'</b></div>'+bridge+'<div class="n">현재 누계 + 예상 추가 = '+(a.finalized?'최종':'예상')+' 마감 · 상단 점선은 MBO</div></div>'+
-  '</div>';
+  '</div></details>';
 
   svg+='<div class="sf-radar-legend"><span><i class="hist"></i>확정월 마감 막대</span><span><i style="background:#818CF8"></i>3M 이동평균</span><span><i class="average"></i>최근 3개월 평균</span><span><i class="actual"></i>'+(a.finalized?'최종 마감':'현재 누계')+'</span>'+(showForecast?'<span><i class="forecast"></i>예상 잔여/마감</span>':'')+(target?'<span><i class="target"></i>MBO 기준</span>':'')+'</div>';
   return svg;
@@ -1539,6 +1834,7 @@ const z=state(),index=data(z),a=analyze(z,index);style();enhanceTrendStyle();let
 if(!a){
  const month=cur(),[year,number]=month.split('-'),monthLabel=month?year+'년 '+Number(number)+'월':'',hasSales=!!index.byMonth.get(month)?.latest;
  const message=month?(hasSales?'이전 확정월 자료가 없어 동일 수금 진행위치를 비교할 수 없습니다.':'선택한 기준월에 확인할 실적 자료가 없습니다.'):'기준월을 선택하세요.';
+ window.SFClosing?.mount(sec);
  delete sec.dataset.trendViewMonth;
  sec.innerHTML='<div class="head"><h3>운영 판단 · 이슈 레이더</h3><p role="status">'+(monthLabel?X(monthLabel)+' · ':'')+message+'</p></div>';
  window.dispatchEvent(new Event('sf-radar-rendered'));
@@ -1547,17 +1843,21 @@ if(!a){
 const configuredMbo=mboValue(z,a.month),hasMbo=configuredMbo!=null&&String(configuredMbo).trim()!==''&&Number.isFinite(Number(configuredMbo));
 const closeSignal=hasMbo&&a.mbo===0&&!a.finalized?'목표 0.0억':a.closeSignal;
 const basis=window.SFDataReliability?.periodBasis?.(window.__sfSharedMeta||{},a.month,a.salesLast)?.basis==='upload'?'업로드 기준':'실적 기준';const histText=a.hist.length?(a.hist[0].slice(2).replace('-','.')+'~'+a.hist.at(-1).slice(2).replace('-','.')):'-',forecastText=a.forecast==null?'-':window.SFSalesPace.formatAmount(a.forecast,a.mbo)+'억',closeSub=a.finalized?(forecastText+' 최종'+(a.allClosed?' · '+a.closedCount+'/'+KEY.length+' 업체 마감':' · 월 마감 실적')+(hasMbo?' · MBO '+W(a.mbo)+'억'+(a.forecastRate!=null?' · '+PC(a.forecastRate):''):'')) : (hasMbo?(forecastText+' 예상 · MBO '+W(a.mbo)+'억'+(a.forecastRate!=null?' · '+PC(a.forecastRate):'')):(forecastText+' 예상 · MBO 미입력')),needSub=a.finalized?'마감완료 · 추가 예상 0.0억':(!hasMbo?'목표를 입력하면 필요 일평균을 표시합니다.':a.remain>0?('잔여 '+a.remainingBiz+'영업일 · 남은 '+W(a.remain)+'억'):'MBO 이상 달성'),recent3Text=a.recent3Months?.length?(a.recent3Months[0].slice(2).replace('-','.')+'~'+a.recent3Months.at(-1).slice(2).replace('-','.')):'-',recentSub=a.forecastVsRecent3!=null?((a.finalized?'최종 마감은':'현재 예상마감은')+' 최근 3개월 평균의 '+PC(a.forecastVsRecent3)+' · '+recent3Text):'최근 3개 확정월 마감 평균',trendRange=a.displayHist?.length?(a.displayHist[0].slice(2).replace('-','.')+'~'+a.displayHist.at(-1).slice(2).replace('-','.')):'-',trendSub=(a.finalized?'마감완료 · 현재 누계가 최종 마감값입니다.':'확정월 마감 · 현재 누계/예상 마감 · 3M 이동평균 · 최근3M/MBO 기준')+' · 확정월 전체 '+trendRange+(a.displayHist?.length>5?' · 좌우 스크롤':'');
-sec.innerHTML='<div class="head"><div><h3>운영 판단 · 이슈 레이더</h3><p>월마감 가능성과 이상 징후를 먼저 확인한 뒤 아래 업체 → 제품군 → SKU로 내려갑니다. <span class="sf-radar-note">비교기준 '+histText+' 확정월 · 동일 수금 진행위치 · '+basis+' '+a.last+(a.salesLast&&a.salesLast!==a.last?' · 실적 '+a.salesLast+'까지':'')+'</span></p></div></div><div class="sf-radar-kpis"><div class="sf-radar-kpi"><div class="k">월마감 전망</div><div class="v '+toneClass(a.closeTone)+'">'+closeSignal+'</div><div class="s">'+closeSub+'</div></div><div class="sf-radar-kpi"><div class="k">남은 MBO</div><div class="v '+(hasMbo?(a.remain>0?'sf-radar-warn':'sf-radar-good'):'')+'">'+(hasMbo?W(a.remain)+'억':'목표 미입력')+'</div><div class="s">현재 '+W(a.current)+'억'+(hasMbo?' / 목표 '+W(a.mbo)+'억':'')+'</div></div><div class="sf-radar-kpi"><div class="k">잔여 영업일 필요 일평균</div><div class="v '+(a.finalized?'sf-radar-closed':hasMbo?(a.remain>0?(a.remainingBiz===0?'sf-radar-bad':'sf-radar-warn'):'sf-radar-good'):'')+'">'+(hasMbo?W(a.needDaily)+'억':'목표 미입력')+'</div><div class="s">'+needSub+'</div></div><div class="sf-radar-kpi"><div class="k">최근 3개월 마감 평균</div><div class="v">'+W(a.recent3CloseAvg)+'억</div><div class="s">'+recentSub+'</div></div></div><div class="sf-radar-trend"><div class="sf-radar-trend-head"><div><b>월 마감 추세 · 현재/예상 포지션</b><span>'+trendSub+'</span></div><span class="sf-radar-trend-state '+(a.finalized?'done':'live')+'">'+(a.finalized?'마감 확정':'진행 중')+'</span></div>'+trendSvg(a,index)+'</div><div class="sf-radar-grid"><div class="sf-radar-box"><h4>관리업체 전체 현황 · 8개</h4><p>이슈 유무와 관계없이 8개 관리업체를 모두 표시합니다. 업체명을 누르면 2단계로 이동합니다.</p><div class="sf-radar-scroll">'+vendorTable(a.vendorStatus)+'</div></div><div class="sf-radar-box"><h4>제품군 이슈 · '+a.groupIssues.length+'건</h4><p>동일 진행위치 대비 변화와 금액 영향도를 반영하며, 모든 이슈 제품군을 스크롤로 확인합니다.</p><div class="sf-radar-scroll">'+issueTable(a.groupIssues)+'</div></div></div>';const trendScroll=sec.querySelector('.sf-radar-trend-scroll');if(trendScroll&&sec.dataset.trendViewMonth!==a.month){sec.dataset.trendViewMonth=a.month;requestAnimationFrame(()=>{trendScroll.scrollLeft=trendScroll.scrollWidth})}window.dispatchEvent(new Event('sf-radar-rendered'))}
-function schedule(ms=40){clearTimeout(renderTimer);renderTimer=setTimeout(render,ms)}
+const kpis='<div class="sf-radar-kpis"><div class="sf-radar-kpi"><div class="k">월마감 전망</div><div class="v '+toneClass(a.closeTone)+'">'+closeSignal+'</div><div class="s">'+closeSub+'</div></div><div class="sf-radar-kpi"><div class="k">남은 MBO</div><div class="v '+(hasMbo?(a.remain>0?'sf-radar-warn':'sf-radar-good'):'')+'">'+(hasMbo?W(a.remain)+'억':'목표 미입력')+'</div><div class="s">현재 '+W(a.current)+'억'+(hasMbo?' / 목표 '+W(a.mbo)+'억':'')+'</div></div><div class="sf-radar-kpi"><div class="k">잔여 영업일 필요 일평균</div><div class="v '+(a.finalized?'sf-radar-closed':hasMbo?(a.remain>0?(a.remainingBiz===0?'sf-radar-bad':'sf-radar-warn'):'sf-radar-good'):'')+'">'+(hasMbo?W(a.needDaily)+'억':'목표 미입력')+'</div><div class="s">'+needSub+'</div></div><div class="sf-radar-kpi"><div class="k">최근 3개월 마감 평균</div><div class="v">'+W(a.recent3CloseAvg)+'억</div><div class="s">'+recentSub+'</div></div></div>';
+const monthly='<div class="sf-radar-trend"><div class="sf-radar-trend-head"><div><b>월 마감 추세</b><span>'+trendSub+'</span></div><span class="sf-radar-trend-state '+(a.finalized?'done':'live')+'">'+(a.finalized?'마감 확정':'진행 중')+'</span></div>'+trendSvg(a,index)+'</div>';
+const charts=window.SFClosing?.summary(a,index,window.sfForecastSchedule(z.sched)[a.month],monthly,kpis) || kpis+monthly;
+const panel='<div class="head"><div><h3>운영 판단 · 이슈 레이더</h3><p class="sf-radar-note">'+histText+' 수금 단계 비교 · '+basis+' '+a.last+(a.salesLast&&a.salesLast!==a.last?' · 실적 '+a.salesLast+'까지':'')+'</p></div></div>';
+const tables='<div class="sf-radar-grid"><div class="sf-radar-box"><h4>관리업체 전체 현황 · 8개</h4><p>업체별 누계와 과거 동일 시점의 평균 매출을 비교합니다.</p><div class="sf-radar-scroll">'+vendorTable(a.vendorStatus)+'</div></div><div class="sf-radar-box"><h4>제품군 이슈 · '+a.groupIssues.length+'건</h4><p>과거 동일 시점 대비 매출 변동이 큰 제품군입니다.</p><div class="sf-radar-scroll">'+issueTable(a.groupIssues)+'</div></div></div>';
+sec.innerHTML=panel+charts+tables;
+window.SFClosing?.mount(sec,a,index);
+window.dispatchEvent(new Event('sf-radar-rendered'))
+}
+function schedule(){if(renderTimer)return;renderTimer=true;requestAnimationFrame(()=>{renderTimer=false;render()})}
 document.addEventListener('click',e=>{const vb=e.target.closest('[data-radar-vendor]');if(vb){window.dispatchEvent(new CustomEvent('sf-radar-vendor-select',{detail:{vendor:vb.dataset.radarVendor||''}}));setTimeout(()=>$('#groupTable')?.closest('section.panel')?.scrollIntoView({behavior:'smooth',block:'start'}),60);return}const gb=e.target.closest('[data-radar-group]');if(gb){const g=gb.dataset.radarGroup||'';window.dispatchEvent(new CustomEvent('sf-radar-vendor-select',{detail:{vendor:''}}));setTimeout(()=>{window.__sfPopulateSkuGroups?.();const s=$('#v51Group');if(s){if(![...s.options].some(o=>o.value===g)){const o=document.createElement('option');o.value=g;o.textContent=g;s.appendChild(o)}s.value=g;s.dispatchEvent(new Event('change',{bubbles:true}))}$('#v51CompareTable')?.closest('section.panel')?.scrollIntoView({behavior:'smooth',block:'start'})},80)}},true);
-document.addEventListener('change',e=>{if(e.target?.id==='month')schedule(60)});
-window.addEventListener('sf-settings-committed',()=>schedule(40));window.addEventListener('sf-data-refreshed',()=>{dataCache=null;schedule(20)});
-window.addEventListener('sf-core-ready',()=>schedule(80));
-window.addEventListener('sf-v61-ready',()=>schedule(100));
-window.addEventListener('sf-vendor-close-change',()=>schedule(80));
-window.addEventListener('sf-group-mbo-committed',()=>schedule(80));
-window.addEventListener('sf-vendor-gap-updated',()=>schedule(80));
-render();setTimeout(render,700);window.__SF_DECISION_RADAR_V94=true;
+window.addEventListener('sf-forecast-updated',schedule);
+window.addEventListener('sf-data-refreshed',()=>{dataCache=null;schedule()});
+schedule();
+window.__SF_DECISION_RADAR_V94=true;
 })();
 
 },
@@ -1614,7 +1914,7 @@ style();syncButton();applyText(false);setTimeout(()=>{syncButton();applyText(fal
 },
 "unified-final-v73.js": function () {
 (()=>{'use strict';
-const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],N=v=>Number(v||0),W=v=>(N(v)/1e8).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:1}),X=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],N=v=>Number(v||0),W=v=>window.SFSalesPace.decimal(N(v)/1e8),X=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const STORE='sales_forecast_v16',CLOSE_KEY='sales_forecast_vendor_closed_v66',KEY=['백제약품영등포지점','백제약품(주)영남본부','대전백제약품','백제약품(주)원주지점','(주)인천약품','(주)복산나이스','유진약품(주)','아이팜코리아(주)'];
 const EMPTY_ROWS=[];
 let upperVendor='',gSort='avg',gDir='desc',cSort='avg',cDir='desc',mSort='avg',mDir='desc',busy=false,inputTm;
@@ -1656,6 +1956,7 @@ function restoreProductSelection(origin=''){
 }
 
 function state(){
+ if(localStorage.salesSnapshot)return localStorage.salesSnapshot();
  try{
   const raw=localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}';
   if(raw!==stateSource){stateSource=raw;stateCache={};stateCache=JSON.parse(raw)||{}}
@@ -1709,9 +2010,21 @@ function sumRows(rows,key,cut){
  return{totals,aligned};
 }
 function style(){if($('#unifiedFinalV73Style'))return;const s=document.createElement('style');s.id='unifiedFinalV73Style';s.textContent=`#groupTable th[data-v61],#v51CompareTable th[data-v61],#groupTargetTable th[data-v61]{cursor:pointer;user-select:none}#groupTable th[data-v61]:hover,#v51CompareTable th[data-v61]:hover,#groupTargetTable th[data-v61]:hover{color:#4fd1c5!important;background:#173752!important}.v61-active{color:#4fd1c5!important;background:#173752!important}.v61-pos{color:#59d98e!important}.v61-neg{color:#ff7285!important}.v61-neutral{color:#94A3B8!important}.v61-benchmark{color:#C2DAE7!important;font-weight:800!important}#groupTable td.v61-pos,#groupTargetTable td.v61-pos,#v51CompareTable td.v61-pos{color:#59d98e!important}#groupTable td.v61-neg,#groupTargetTable td.v61-neg,#v51CompareTable td.v61-neg{color:#ff7285!important}#groupTable td.v61-neutral,#groupTargetTable td.v61-neutral,#v51CompareTable td.v61-neutral{color:#94A3B8!important}.v61-current{background:linear-gradient(180deg,rgba(34,211,238,.13),rgba(20,184,166,.09))!important;color:#D5FFF8!important;border-left:2px solid rgba(34,211,238,.68)!important;border-right:2px solid rgba(34,211,238,.68)!important;font-weight:950!important;text-shadow:0 1px 0 #06131f,0 0 9px rgba(45,212,191,.18)!important}.v61-current-head{background:linear-gradient(180deg,#15364d,#123047)!important;color:#DDFBFF!important;border-left:2px solid rgba(34,211,238,.82)!important;border-right:2px solid rgba(34,211,238,.82)!important;border-top:2px solid rgba(34,211,238,.82)!important;font-weight:950!important}.v61-target{color:#66a7ff!important;font-weight:800}.v61-need{color:#ffb454!important;font-weight:800}.v61-context{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 11px;padding:8px 11px;border:1px solid #4fd1c5;border-radius:10px;background:rgba(79,209,197,.08);font-size:11px;color:#cfe9ec}.v61-context strong{color:#fff;background:rgba(79,209,197,.14);border:1px solid rgba(79,209,197,.45);border-radius:999px;padding:3px 9px}.v61-context .arr{color:#4fd1c5;font-weight:900}.v61-mbo-summary{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0}.v61-mbo-summary .label{font-size:10px;color:#91a9c1;font-weight:800}.v61-chip{font-size:10px;padding:4px 8px;border:1px solid #315a75;border-radius:999px;background:#0d2b42;color:#d7edf5}.v61-chip b{color:#4fd1c5}.v73-closed td{opacity:.62;background:rgba(120,135,150,.05)!important}.v73-closed td:first-child,.v73-closed td.v61-current{opacity:1}.v73-badge{display:inline-block;margin-left:6px;padding:2px 6px;border-radius:999px;border:1px solid #738397;background:rgba(115,131,151,.16);color:#c7d2df;font-size:9px;font-weight:900;white-space:nowrap}.v52-group-banner,.v54-context,.v58-context{display:none!important}.sf-ratebar{position:relative;display:inline-flex;justify-content:flex-end;align-items:center;min-width:78px;height:20px;padding:0 6px;border-radius:6px;overflow:hidden;background:rgba(148,163,184,.08)}.sf-ratebar i{position:absolute;inset:0 auto 0 0;width:var(--rate);background:currentColor;opacity:.16}.sf-ratebar b{position:relative;z-index:1;font-size:10px}.sf-product-drill{font:inherit;font-weight:750;color:inherit;text-align:left;border:0;background:none;padding:0;cursor:pointer}.sf-product-drill:focus-visible{outline:2px solid #4fd1c5;outline-offset:4px;border-radius:3px}#groupTable .sf-selected-product td{background:#163d50!important}#groupTable .sf-selected-product .sf-product-drill{color:#9df4e7}.sf-sku-clear{margin-left:auto;padding:5px 9px;border:1px solid #426a80;border-radius:7px;background:#16364b;color:#d3f3f0;font:inherit;cursor:pointer}.sf-sku-clear:focus-visible{outline:2px solid #4fd1c5}.sku-v115-summary .sf-sku-scope{flex-basis:100%;display:flex;align-items:center;flex-wrap:wrap;gap:10px;border-bottom:1px solid #29475a;padding-bottom:8px}.sku-v115-summary .sf-sku-scope strong{margin-left:4px}.sf-sku-linked{color:#9df4e7;font-size:10px}`;document.head.appendChild(s)}
-function fitHistory(t,count){if(!t)return;t.style.minWidth=Math.max(1180,700+count*88)+'px';const box=t.closest('.table'),m=cur();if(box&&t.dataset.historyViewMonth!==m){t.dataset.historyViewMonth=m;requestAnimationFrame(()=>{box.scrollLeft=box.scrollWidth})}}
-function th(k,l,sk,sd){return`<th data-v61="${X(k)}" class="${sk===k?'v61-active':''}">${l} ${sk===k?(sd==='asc'?'▲':'▼'):'↕'}</th>`}
-function currentTh(k,l,sk,sd){return`<th data-v61="${X(k)}" class="v61-current-head ${sk===k?'v61-active':''}">${l} ${sk===k?(sd==='asc'?'▲':'▼'):'↕'}</th>`}
+function fitHistory(t,count){if(!t)return;t.style.minWidth=Math.max(1180,700+count*88)+'px';const box=t.closest('.table'),m=cur();if(box&&t.dataset.historyViewMonth!==m){t.dataset.historyViewMonth=m;window.SFSalesPace.showRecent(box)}}
+function sortAttrs(k,sk,sd){
+ return 'tabindex="0" aria-sort="'+(k===sk?(sd==='asc'?'ascending':'descending'):'none')+'"';
+}
+document.addEventListener('keydown',e=>{
+ if(!['Enter',' '].includes(e.key))return;
+ const header=e.target.closest('th[data-v61]');if(!header)return;
+ e.preventDefault();
+ const table=header.closest('table'),key=header.dataset.v61;
+ header.click();
+ const next=[...table.querySelectorAll('th[data-v61]')].find(h=>h.dataset.v61===key);
+ next?.focus({preventScroll:true});
+});
+function th(k,l,sk,sd){return`<th ${sortAttrs(k,sk,sd)} data-v61="${X(k)}" class="${sk===k?'v61-active':''}">${l} ${sk===k?(sd==='asc'?'▲':'▼'):'↕'}</th>`}
+function currentTh(k,l,sk,sd){return`<th ${sortAttrs(k,sk,sd)} data-v61="${X(k)}" class="v61-current-head ${sk===k?'v61-active':''}">${l} ${sk===k?(sd==='asc'?'▲':'▼'):'↕'}</th>`}
 function sortRows(rows,k,d){const val=(r,key)=>key==='name'?r.name:key.startsWith('m:')?N(r.months[key.slice(2)]):N(r[key]);rows.sort((a,b)=>k==='name'?(d==='asc'?1:-1)*String(a.name).localeCompare(String(b.name),'ko'):(d==='asc'?1:-1)*(val(a,k)-val(b,k)));return rows}
 function paceFor(hist){const fn=window.__sfVendorPaceContext;if(typeof fn!=='function')return null;const p=fn(cur(),hist);return p?.available&&p.month===cur()?p:null}
 const eok1=v=>Math.sign(v)*Math.round(Math.abs(v)/1e7)/10,dFmt=v=>v==null?'—':eok1(v)===0?'0.0':(eok1(v)>0?'+':'')+W(v),dTone=v=>v==null||eok1(v)===0?'v61-neutral':eok1(v)>0?'v61-pos':'v61-neg',nFmt=v=>v==null?'—':W(v);
@@ -1877,7 +2190,7 @@ function matrixOrder(a,b,key,dir){
  const num=r=>key.startsWith('m:')?N(r.months[key.slice(2)]):N(r[key]);
  return sign*(num(a)-num(b))||String(a.name).localeCompare(String(b.name),'ko');
 }
-const matrixW=v=>{const n=Math.round(N(v)/1e6)/100;return(Object.is(n,-0)?0:n).toLocaleString('ko-KR',{minimumFractionDigits:2,maximumFractionDigits:2})};
+const matrixW=v=>{const n=Math.round(N(v)/1e6)/100;return window.SFSalesPace.decimal(Object.is(n,-0)?0:n,2)};
 const matrixExcel=v=>Number((N(v)/1e8).toFixed(4));
 function matrixStyle(){
  if($('#skuVendorMatrixStyleV115'))return;
@@ -1957,7 +2270,7 @@ const families=groupSkuPacks(ordered,show).sort((a,b)=>matrixOrder(a.subtotal,b.
  t.innerHTML=head+'<tbody>'+rows.join('')+'</tbody>';
  t.style.minWidth=Math.max(singleVendor?1180:1400,(singleVendor?810:1040)+show.length*96)+'px';
  const signature=[cur(),group,vendor].join('|'),scroller=t.closest('.table');
- if(scroller&&t.dataset.skuV115Signature!==signature)scroller.scrollLeft=scroller.scrollWidth;
+ if(scroller&&t.dataset.skuV115Signature!==signature)window.SFSalesPace.showRecent(scroller);
  t.dataset.skuV115Signature=signature;
  const summary=skuSummary(t);
  if(summary){summary.hidden=false;summary.innerHTML=skuScope(group,vendor)+
@@ -1975,16 +2288,55 @@ function skuScope(group,vendor){
  return `<div class="sf-sku-scope"><span>제품군<strong>${X(group||'전체 제품군')}</strong></span><span>업체<strong>${X(vendor||'전체 업체')}</strong></span><span>조회월<strong>${X(cur().replace('-','.'))}</strong></span><span class="sf-sku-linked">상·하단 제품군 연동</span>${group?'<button type="button" class="sf-sku-clear" data-sf-clear-product>전체 제품군 보기</button>':''}</div>`;
 }
 
+const pageSize=40;
+let skuPage=0,skuSearch='',skuScopeKey='',allSkuCache=null;
+function skuControls(table,enabled){
+ const panel=table.closest('section.panel');
+ if(!panel?.querySelector)return;
+ let tools=panel.querySelector('#sfSkuFilters');
+ if(!tools&&panel.insertAdjacentHTML){
+  tools=document.createElement('div');tools.id='sfSkuFilters';tools.className='sf-group-filter';
+  tools.innerHTML='<label for="sfSkuSearch">품목 찾기 <input type="search" id="sfSkuSearch" placeholder="제품명 또는 함량" aria-controls="v51CompareTable" autocomplete="off"></label><button type="button" data-page="-1" aria-label="이전 SKU 페이지">‹ 이전</button><span id="sfSkuPage" role="status"></span><button type="button" data-page="1" aria-label="다음 SKU 페이지">다음 ›</button>';
+  table.closest('.table').insertAdjacentElement('beforebegin',tools);
+  tools.querySelector('input').oninput=e=>{skuSearch=e.target.value;skuPage=0;renderSku()};
+  for(const button of tools.querySelectorAll('button'))button.onclick=()=>{skuPage+=Number(button.dataset.page);renderSku();table.closest('.table').scrollTop=0};
+ }
+ if(tools)tools.hidden=!enabled;
+ return tools;
+}
 function renderSku(index=salesIndex()){
  const t=$('#v51CompareTable');if(!t||!cur())return;
  const vendor=$('#v51Vendor')?.value||'',group=$('#v51Group')?.value||'';
- if(group){renderSkuMatrix(t,vendor,group,index);return}
+ const tools=skuControls(t,!group);
+ const scopeKey=[cur(),group,vendor,cSort,cDir].join('|');
+ if(skuScopeKey!==scopeKey){skuPage=0;skuScopeKey=scopeKey}
+ if(group){skuSearch='';if(tools)tools.querySelector('input').value='';renderSkuMatrix(t,vendor,group,index);return}
  window.__SF_SKU_VENDOR_EXPORT=null;t.classList.remove('sku-v115-matrix','sku-v115-single');
- const r=metrics('m',vendor,group,index),mm=String(Number(cur().slice(5,7)))+'월 누계';
- sortRows(r.rows,cSort,cDir);
+ const mm=String(Number(cur().slice(5,7)))+'월 누계';
+ if(allSkuCache?.index!==index||allSkuCache?.key!==scopeKey){
+  const data=metrics('m',vendor,group,index);
+  sortRows(data.rows,cSort,cDir);
+  allSkuCache={index,key:scopeKey,data};
+ }
+ const r=allSkuCache.data,normalize=s=>s.normalize('NFKC').replace(/\s+/g,'').toLowerCase();
+ const query=normalize(skuSearch),matched=query?r.rows.filter(row=>normalize(row.name).includes(query)):r.rows;
+ const pages=Math.max(1,Math.ceil(matched.length/pageSize));
+ skuPage=Math.max(0,Math.min(pages-1,skuPage));
+ const start=skuPage*pageSize,visible=matched.slice(start,start+pageSize);
+ if(tools){
+  tools.querySelector('[data-page="-1"]').disabled=skuPage===0;
+  tools.querySelector('[data-page="1"]').disabled=skuPage===pages-1;
+  tools.querySelector('#sfSkuPage').textContent=(skuPage+1)+' / '+pages;
+ }
  const summary=skuSummary(t);
- if(summary){summary.hidden=false;summary.innerHTML=skuScope('',vendor)+`<span>전체 SKU<strong>${r.rows.length}종</strong></span><span>표시 SKU<strong>${Math.min(r.rows.length,180)}종</strong></span><small>${r.rows.length>180?'현재 정렬 기준 상위 180종을 표시합니다. ':''}과거 월 전체 실적 → 현재 누계 → 동일 수금 진행위치 비교 순입니다. 단위: 억 원.</small>`}
- const cols=7+r.show.length,body=r.rows.length?r.rows.slice(0,180).map(x=>`<tr><td>${X(x.name)}</td>${r.show.map(m=>`<td>${W(x.months[m])}</td>`).join('')}<td>${W(x.avg)}</td><td class="v61-current">${W(x.now)}</td><td class="v61-benchmark">${nFmt(x.expected)}</td><td class="${dTone(x.prevDiff)}">${dFmt(x.prevDiff)}</td><td class="${dTone(x.avgDiff)}">${dFmt(x.avgDiff)}</td>${window.SFSalesPace.cell(x.rate,'group')}</tr>`).join(''):`<tr><td colspan="${cols}">선택 조건에 조회 가능한 SKU가 없습니다.</td></tr>`;
+ if(summary){summary.hidden=false;summary.innerHTML=skuScope('',vendor)+`<span>전체 SKU<strong>${r.rows.length}종</strong></span><span>검색 결과<strong>${matched.length}종</strong></span><span>표시 SKU<strong>${visible.length?(start+1)+'–'+(start+visible.length):'0'}종</strong></span><small>Excel에는 검색된 모든 페이지가 포함됩니다. 금액 단위는 억 원입니다.</small>`}
+ // Export every result in sort order, independent of the current page.
+ const heads=['SKU / 상세 제품명',...r.show.map(m=>m.slice(2).replace('-','.')),'확정월 평균',mm,'기준일 기대 누계','전월 동일시점 대비 증감','확정월 동일시점 대비 증감','기준일 대비 매출률 (%)'];
+ const asAmount=n=>n==null?null:n/1e8;
+ window.__SF_SKU_VENDOR_EXPORT={month:cur(),group,vendor,count:matched.length,rows:[heads,...matched.map(x=>[
+  x.name,...r.show.map(m=>asAmount(x.months[m])),...[x.avg,x.now,x.expected,x.prevDiff,x.avgDiff].map(asAmount),x.rate==null?null:x.rate*100
+ ])]};
+ const cols=7+r.show.length,body=visible.length?visible.map(x=>`<tr><td>${X(x.name)}</td>${r.show.map(m=>`<td>${W(x.months[m])}</td>`).join('')}<td>${W(x.avg)}</td><td class="v61-current">${W(x.now)}</td><td class="v61-benchmark">${nFmt(x.expected)}</td><td class="${dTone(x.prevDiff)}">${dFmt(x.prevDiff)}</td><td class="${dTone(x.avgDiff)}">${dFmt(x.avgDiff)}</td>${window.SFSalesPace.cell(x.rate,'group')}</tr>`).join(''):`<tr><td colspan="${cols}">선택 조건에 조회 가능한 SKU가 없습니다.</td></tr>`;
  t.innerHTML=`<thead><tr>${th('name','SKU / 상세 제품명',cSort,cDir)}${r.show.map(m=>th('m:'+m,m.slice(2).replace('-','.'),cSort,cDir)).join('')}${th('avg','확정월 평균',cSort,cDir)}${currentTh('now',mm,cSort,cDir)}${th('expected','기준일 기대 누계',cSort,cDir)}${th('prevDiff','전월 동일시점 대비 증감',cSort,cDir)}${th('avgDiff','확정월 동일시점 대비 증감',cSort,cDir)}${th('rate','기준일 대비 매출률',cSort,cDir)}</tr></thead><tbody>${body}</tbody>`;
  fitHistory(t,r.show.length)
 }
@@ -2023,12 +2375,11 @@ function renderMbo(index,z=state()){
  KEY.forEach(k=>avg[k]=hist.length?hist.reduce((s,m)=>s+N(maps[m][k]),0)/hist.length:0);
  const outsideMapValue=mp=>Object.keys(mp||{}).filter(k=>!KEY.includes(k)).reduce((s,k)=>s+N(mp[k]),0);
  const outsideMo=Object.fromEntries(show.map(m=>[m,outsideMapValue(maps[m])]));
- const outsideAvg=hist.length?hist.reduce((s,m)=>s+outsideMo[m],0)/hist.length:0,outsideNow=outsideMapValue(now),outsidePrev=outsideMo[last]||0,curTotal=KEY.reduce((s,k)=>s+N(now[k]),0)+outsideNow,totalNeed=target==null?0:Math.max(0,target-curTotal),closed=closedSet(),open=KEY.filter(k=>!closed.has(k)),openAvg=open.reduce((s,k)=>s+N(avg[k]),0);
- let remain=totalNeed;const alloc={};
- open.forEach((k,i)=>{const weight=openAvg?N(avg[k])/openAvg:1/Math.max(1,open.length);const add=i===open.length-1?remain:Math.round(totalNeed*weight);alloc[k]=add;if(i!==open.length-1)remain-=add});
+ const outsideAvg=hist.length?hist.reduce((s,m)=>s+outsideMo[m],0)/hist.length:0,outsideNow=outsideMapValue(now),outsidePrev=outsideMo[last]||0,curTotal=KEY.reduce((s,k)=>s+N(now[k]),0)+outsideNow,totalNeed=target==null?0:Math.max(0,target-curTotal),closed=closedSet(),open=KEY.filter(k=>!closed.has(k));
+ const alloc=window.SFSalesPace.allocateWon(totalNeed,open,avg);
  let rows=KEY.map(k=>{const mo=Object.fromEntries(show.map(m=>[m,N(maps[m]?.[k])])),current=N(now[k]),prev=N(maps[last]?.[k]),isClosed=closed.has(k),add=isClosed?0:N(alloc[k]),expected=pace?hist.reduce((s,m)=>s+N(stageMaps[m]?.[k]),0)/hist.length:null,prevStage=pace?N(stageMaps[last]?.[k]):null;return{name:k,months:mo,avg:N(avg[k]),now:current,prev,expected,prevDiff:prevStage==null?null:current-prevStage,avgDiff:expected==null?null:current-expected,rate:expected>0?current/expected:null,forecast:view?(projected?.vendors.get(k)||0):null,target:current+add,need:add,closed:isClosed}});
  sortRows(rows,mSort,mDir);
- const current=$('#groupCurrent'),rate=$('#groupRate'),need=$('#groupNeed');if(current)current.textContent=W(curTotal)+'억';if(rate)rate.textContent=target==null?'목표 미입력':target?`${(curTotal/target*100).toFixed(1)}%`:'-';if(need)need.textContent=target==null?'—':W(totalNeed)+'억';
+ const current=$('#groupCurrent'),rate=$('#groupRate'),need=$('#groupNeed');if(current)current.textContent=W(curTotal)+'억';if(rate)rate.textContent=target==null?'목표 미입력':target?window.SFSalesPace.formatRate(curTotal/target):'-';if(need)need.textContent=target==null?'—':W(totalNeed)+'억';
  if(target==null){for(const el of [rate,need]){if(!el)continue;el.classList.remove('good','warn','bad','info','sf-tone-positive','sf-tone-caution','sf-tone-warning','sf-tone-negative','sf-tone-info');el.classList.add('sf-tone-neutral')}}
  const missingTarget='<td class="sf-tone-neutral" title="제품군 목표 입력 후 계산">—</td>';
  const outsideExpected=pace?hist.reduce((s,m)=>s+outsideMapValue(stageMaps[m]),0)/hist.length:null,outsidePrevStage=pace?outsideMapValue(stageMaps[last]):null;
@@ -2040,21 +2391,230 @@ function renderMbo(index,z=state()){
  fitHistory(t,show.length)
 }
 window.sfRenderGroupSimulation=renderMbo;
-window.addEventListener('sf-forecast-updated',()=>{const index=salesIndex();renderGroup(index);renderMbo(index)});
+// A month, schedule or upload may emit several events before the next paint.
+let pendingFrame=false;
+function queueView(){
+ if(pendingFrame)return;
+ pendingFrame=true;
+ requestAnimationFrame(()=>{pendingFrame=false;run()});
+}
+window.addEventListener('sf-forecast-updated',()=>{allSkuCache=null;queueView()});
 function context(){const sec=$('#groupTable')?.closest('section.panel');if(!sec)return;sec.querySelectorAll('.v52-group-banner,.v54-context,.v58-context,.v61-context').forEach((x,i)=>{if(i||!x.classList.contains('v61-context'))x.remove()});let b=sec.querySelector('.v61-context');if(!b){b=document.createElement('div');b.className='v61-context';sec.querySelector('.head')?.insertAdjacentElement('afterend',b)}const name=upperVendor||sec.querySelector('.scope-badge strong')?.textContent?.trim()||'전체 업체';b.innerHTML=`<span>선택 업체</span><strong>${X(name)}</strong><span class="arr">→</span><span>제품군 월별 현황</span>`}
-function run(){if(busy)return;busy=true;try{if(!productSelectionReady)restoreProductSelection('init');const z=state(),index=salesIndex(z);style();renderGroup(index);renderSku(index);renderMboSummary(z);renderMbo(index,z);context()}finally{busy=false}}
-document.addEventListener('click',e=>{const clear=e.target.closest('[data-sf-clear-product]');if(clear){e.preventDefault();syncProductSelection('','clear');setTimeout(run,20);return}const b=e.target.closest('#v51CompareTable [data-sku-v115-fold]');if(b){e.preventDefault();e.stopPropagation();const t=$('#v51CompareTable'),id=b.dataset.skuV115Fold,collapsed=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',String(!collapsed));b.textContent=collapsed?'▸':'▾';const folds=new Map([...t.querySelectorAll('[data-sku-v115-fold]')].map(x=>[x.dataset.skuV115Fold,x.getAttribute('aria-expanded')==='true']));t.querySelectorAll('tr[data-sku-v121-ancestors]').forEach(x=>{x.hidden=x.dataset.skuV121Ancestors.split(' ').some(parent=>!folds.get(parent))});return}const gh=e.target.closest('#groupTable th[data-v61]');if(gh){e.preventDefault();e.stopPropagation();const k=gh.dataset.v61;if(gSort===k)gDir=gDir==='asc'?'desc':'asc';else{gSort=k;gDir=k==='name'?'asc':'desc'}renderGroup();return}const sh=e.target.closest('#v51CompareTable th[data-v61]');if(sh){const k=sh.dataset.v61;if(cSort===k)cDir=cDir==='asc'?'desc':'asc';else{cSort=k;cDir=k==='name'?'asc':'desc'}renderSku();return}const mh=e.target.closest('#groupTargetTable th[data-v61]');if(mh){const k=mh.dataset.v61;if(mSort===k)mDir=mDir==='asc'?'desc':'asc';else{mSort=k;mDir=k==='name'?'asc':'desc'}renderMbo();return}const vr=e.target.closest('#vendorTable tr');if(vr){const reset=vr.matches('[data-v39-reset],.v39-overview,.overview-row')||e.target.closest('.overview-cta');upperVendor=reset?'':(vr.dataset.v39||vr.dataset.v||vr.cells?.[1]?.innerText?.trim()||'');setTimeout(()=>{renderGroup();context()},20)}const gr=e.target.closest('#groupTable [data-v61-group]');if(gr){window.__sfPopulateSkuGroups?.();syncProductSelection(gr.dataset.v61Group||'','row');setTimeout(run,20)}},true);
+let pendingTables=false;
+function finishTables(){
+ if(!pendingTables||busy)return;
+ busy=true;pendingTables=false;
+ try{
+  const z=state(),index=salesIndex(z);
+  renderGroup(index);renderSku(index);renderMboSummary(z);renderMbo(index,z);context();
+  window.dispatchEvent(new Event('sf-tables-ready'));
+ }finally{busy=false}
+}
+window.sfPrepareSection=key=>{if(['group','mbo','sku'].includes(key))finishTables()};
+function run(){
+ if(!productSelectionReady)restoreProductSelection('init');
+ style();pendingTables=true;
+ const first=!$('#groupTable')?.tHead;
+ if(first&&typeof requestIdleCallback==='function'){
+  requestIdleCallback(finishTables,{timeout:240});
+ }else finishTables();
+}
+document.addEventListener('click',e=>{const clear=e.target.closest('[data-sf-clear-product]');if(clear){e.preventDefault();syncProductSelection('','clear');queueView();return}const b=e.target.closest('#v51CompareTable [data-sku-v115-fold]');if(b){e.preventDefault();e.stopPropagation();const t=$('#v51CompareTable'),id=b.dataset.skuV115Fold,collapsed=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',String(!collapsed));b.textContent=collapsed?'▸':'▾';const folds=new Map([...t.querySelectorAll('[data-sku-v115-fold]')].map(x=>[x.dataset.skuV115Fold,x.getAttribute('aria-expanded')==='true']));t.querySelectorAll('tr[data-sku-v121-ancestors]').forEach(x=>{x.hidden=x.dataset.skuV121Ancestors.split(' ').some(parent=>!folds.get(parent))});return}const gh=e.target.closest('#groupTable th[data-v61]');if(gh){e.preventDefault();e.stopPropagation();const k=gh.dataset.v61;if(gSort===k)gDir=gDir==='asc'?'desc':'asc';else{gSort=k;gDir=k==='name'?'asc':'desc'}renderGroup();return}const sh=e.target.closest('#v51CompareTable th[data-v61]');if(sh){const k=sh.dataset.v61;if(cSort===k)cDir=cDir==='asc'?'desc':'asc';else{cSort=k;cDir=k==='name'?'asc':'desc'}renderSku();return}const mh=e.target.closest('#groupTargetTable th[data-v61]');if(mh){const k=mh.dataset.v61;if(mSort===k)mDir=mDir==='asc'?'desc':'asc';else{mSort=k;mDir=k==='name'?'asc':'desc'}renderMbo();return}const gr=e.target.closest('#groupTable [data-v61-group]');if(gr){syncProductSelection(gr.dataset.v61Group||'','row');queueView()}},true);
 document.addEventListener('input',e=>{if(e.target?.id==='groupMbo'){clearTimeout(inputTm);inputTm=setTimeout(saveMbo,220)}},true);
-document.addEventListener('change',e=>{const id=e.target?.id;if(id==='month'){clearTimeout(inputTm);setTimeout(()=>{restoreProductSelection('month');run()},20)}else if(id==='groupTarget'||id==='v51Group'){if(syncingProductSelection)return;syncProductSelection(e.target.value,id);setTimeout(run,20)}else if(id==='v51Vendor'){setTimeout(run,20)}},true);
+document.addEventListener('change',e=>{const id=e.target?.id;if(id==='month'){clearTimeout(inputTm);restoreProductSelection('month');queueView()}else if(id==='groupTarget'||id==='v51Group'){if(syncingProductSelection)return;syncProductSelection(e.target.value,id);queueView()}else if(id==='v51Vendor'){queueView()}},true);
 document.addEventListener('blur',e=>{if(e.target?.id==='groupMbo'){let v=String(e.target.value||'').trim().replace(',','.');if(/^\d+\.$/.test(v))e.target.value=v.slice(0,-1);saveMbo()}},true);
-window.addEventListener('sf-vendor-close-change',()=>setTimeout(renderMbo,20));window.addEventListener('sf-data-refreshed',()=>{indexCache=null;setTimeout(()=>{restoreProductSelection('refresh');run()},20)});
-window.addEventListener('sf-vendor-scope-change',e=>{upperVendor=e.detail?.vendor||'';window.__SF_UPPER_VENDOR=upperVendor;syncSkuVendor(upperVendor);setTimeout(()=>{const index=salesIndex();renderGroup(index);context();renderSku(index)},30)});
-window.addEventListener('sf-detail-shell-ready',()=>{restoreProductSelection();syncSkuVendor($('#v51Vendor')?.value||'');setTimeout(run,20)});
-setTimeout(run,80);setTimeout(run,500);window.__SF_V61_READY=true;window.__SF_V73_READY=true;window.dispatchEvent(new Event('sf-v61-ready'));
+window.addEventListener('sf-vendor-close-change',queueView);window.addEventListener('sf-data-refreshed',()=>{indexCache=null;restoreProductSelection('refresh');queueView()});
+window.addEventListener('sf-vendor-scope-change',e=>{upperVendor=e.detail?.vendor||'';window.__SF_UPPER_VENDOR=upperVendor;syncSkuVendor(upperVendor);queueView()});
+window.addEventListener('sf-detail-shell-ready',()=>{restoreProductSelection();syncSkuVendor($('#v51Vendor')?.value||'');queueView()});
+queueView();window.__SF_V61_READY=true;window.__SF_V73_READY=true;window.dispatchEvent(new Event('sf-v61-ready'));
 })();
 
 }
 };
+/* closing-view.js */
+(() => {
+  'use strict';
+  const money = (won, digits = 1) => window.SFSalesPace.decimal(won / 1e8, digits) + '억';
+  const pct = value => window.SFSalesPace.formatRate(value);
+  const dateText = date => date ? Number(date.slice(5, 7)) + '/' + Number(date.slice(8)) : '—';
+  const daysIn = month => {
+    const [y, m] = month.split('-').map(Number);
+    return new Date(Date.UTC(y, m, 0)).getUTCDate();
+  };
+  const iso = (month, day) => month + '-' + String(day).padStart(2, '0');
+  let mode = 'daily', resize;
+  function series(month, through, amounts) {
+    const n = Math.min(daysIn(month), Number(through.slice(8)));
+    let total = 0;
+    return Array.from({length:n}, (_, i) => {
+      const date = iso(month, i + 1), amount = amounts[date] || 0;
+      total += amount;
+      return {date, amount, total};
+    });
+  }
+
+  // Every point of the solid line is a booked cumulative amount, including
+  // weekends and negative adjustments. Only the endpoint of the dash is a forecast.
+  function drawDaily(host, a, index) {
+    const actual = series(a.month, a.last, index.byMonth.get(a.month).daily);
+    const previous = a.hist.at(-1), prev = series(previous, previous + '-31', index.byMonth.get(previous).daily);
+    const n = daysIn(a.month), m = actual.length - 1, last = n - 1;
+    const amount = v => window.SFSalesPace.decimal(v / 1e8, 1);
+    const forecast = !a.finalized && Number.isFinite(a.forecast) && m < last;
+    const dates = actual.map(p => p.total).concat(prev.map(p => p.total), a.mbo, a.forecast, 0);
+    const peak = Math.max(...dates, 1e7);
+    const unit = 10 ** Math.floor(Math.log10(peak / 4));
+    const tick = [1, 2, 2.5, 5, 10].map(v => v * unit).find(v => v >= peak / 4) || unit * 10;
+    const ceiling = Math.ceil(peak / tick) * tick;
+    const floor = Math.floor(Math.min(...dates) / tick) * tick;
+    const chart = host.querySelector('.sf-plot');
+    const readout = host.querySelector('.sf-readout');
+    let selected = m, width = 0, left, right;
+    function select(i) {
+      selected = Math.max(0, Math.min(m, i));
+      const point = actual[selected], previousPoint = prev[selected];
+      const cursor = chart.querySelector('.sf-cursor');
+      if (!cursor) return;
+      const px = +cursor.dataset.left + +cursor.dataset.step * selected;
+      cursor.setAttribute('transform', 'translate(' + px + ' 0)');
+      cursor.querySelector('circle').setAttribute('cy', +cursor.dataset.zero - point.total * +cursor.dataset.scale);
+      const label = dateText(point.date) + ' 누계 ' + money(point.total, 2) + ' · 당일 ' + money(point.amount, 2);
+      chart.setAttribute('aria-valuenow', selected + 1);
+      chart.setAttribute('aria-valuetext', label);
+      readout.innerHTML = '<strong>' + dateText(point.date) + '</strong><span>누계 <b>' + money(point.total, 2) +
+        '</b></span><span>당일 <b>' + money(point.amount, 2) + '</b></span>' +
+        (previousPoint ? '<span>' + dateText(previousPoint.date) + ' 누계 <b>' + money(previousPoint.total, 2) + '</b></span>' : '');
+    }
+    function paint(w) {
+      if (!w || w === width) return;
+      width = w;
+      const small = w < 500, h = small ? 205 : 222, top = 24, bottom = h - 28;
+      left = small ? 30 : 42;
+      right = w - (small ? 28 : 40);
+      const x = i => left + (right - left) * i / last;
+      const scale = (bottom - top) / (ceiling - floor), y = v => top + (ceiling - v) * scale;
+      const xy = (i, v) => x(i).toFixed(2) + ',' + y(v).toFixed(2);
+      const poly = arr => arr.slice(0, n).map((p, i) => xy(i, p.total)).join(' ');
+      let svg = '<defs><linearGradient id="bookedFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#32d5ba" stop-opacity=".27"/><stop offset="1" stop-color="#32d5ba" stop-opacity=".015"/></linearGradient></defs>';
+      for (let value = floor; value <= ceiling + .001; value += tick) {
+        svg += '<line x1="'+left+'" y1="'+y(value)+'" x2="'+right+'" y2="'+y(value)+'" stroke="#2a3d52"/>' +
+          '<text x="'+(left-7)+'" y="'+(y(value)+4)+'" text-anchor="end">'+Number((value/1e8).toFixed(2))+'</text>';
+      }
+      const ticks = small ? [1, 8, 15, 22, n] : [1, 5, 10, 15, 20, 25, n];
+      for (const day of ticks) svg += '<text x="'+x(day-1)+'" y="'+(h-6)+'" text-anchor="middle">'+day+'일</text>';
+      if (a.mbo > 0) {
+        svg += '<path d="M'+xy(0,a.mbo)+' H'+right+'" stroke="#f5bc59" stroke-dasharray="6 5" fill="none"/>' +
+          '<text x="'+left+'" y="'+(y(a.mbo)-7)+'" class="sf-target-label">MBO '+amount(a.mbo)+'</text>';
+      }
+      svg += '<polyline points="'+poly(prev)+'" fill="none" stroke="#8397ba" stroke-width="1.8" stroke-linejoin="round"/>' +
+        '<polygon points="'+xy(0,0)+' '+poly(actual)+' '+xy(m,0)+'" fill="url(#bookedFill)"/>' +
+        '<polyline points="'+poly(actual)+'" fill="none" stroke="#46e1c0" stroke-width="3" stroke-linejoin="round"/>';
+      if (forecast) {
+        const labelY = y(a.forecast) + (y(a.forecast) < top + 5 || (a.mbo > a.forecast && y(a.forecast)-y(a.mbo)<24) ? 18 : -10);
+        svg += '<path d="M'+xy(m,a.current)+' L'+xy(last,a.forecast)+'" fill="none" stroke="#68b8ff" stroke-dasharray="6 5" stroke-width="2.5"/>' +
+          '<circle cx="'+right+'" cy="'+y(a.forecast)+'" r="5" fill="#12253c" stroke="#79c7ff" stroke-width="2.5"/>' +
+          '<text text-anchor="end" x="'+(right+9)+'" y="'+labelY+'" class="sf-end-label">예상 '+amount(a.forecast)+'</text>';
+      }
+      const tight = forecast && last-m < (small ? 9 : 4);
+      const dy = y(a.current)<top+6 || (m < 5 && Math.abs(y(a.current)-y(a.mbo))<30) ? 20 : -12;
+      svg += '<circle cx="'+x(m)+'" cy="'+y(a.current)+'" r="4" fill="#48e3be"/>' +
+        (tight ? '' : '<text x="'+x(m)+'" y="'+(y(a.current)+dy)+'" text-anchor="middle" class="sf-now-label">'+amount(a.current)+'</text>') +
+        '<g class="sf-cursor" data-left="'+left+'" data-step="'+((right-left)/last)+'" data-zero="'+y(0)+'" data-scale="'+scale+'">' +
+        '<path d="M0 '+(top-3)+' V'+bottom+'" stroke="#79e8d3" stroke-dasharray="3 4" opacity=".65"/><circle r="5" fill="#102737" stroke="#53e7c8" stroke-width="3"/></g>';
+      chart.innerHTML = '<svg width="100%" height="'+h+'" viewBox="0 0 '+w+' '+h+'" aria-hidden="true">'+svg+'</svg>';
+      select(selected);
+    }
+    function pointAt(e) {
+      if (!width) return;
+      const pos = (e.clientX - chart.getBoundingClientRect().left - left) / (right-left);
+      const day = Math.max(0, Math.min(m, Math.round(pos * last)));
+      if (day !== selected) select(day);
+    }
+    chart.setAttribute('aria-valuemax', actual.length);
+    chart.onpointermove = chart.onpointerdown = pointAt;
+    chart.onpointerleave = event => { if (event.pointerType === 'mouse') select(m); };
+    chart.onkeydown = e => {
+      const day = {ArrowLeft:selected-1,ArrowRight:selected+1,ArrowDown:selected-1,ArrowUp:selected+1,Home:0,End:m}[e.key];
+      if (day != null) { e.preventDefault(); select(day); }
+    };
+    if (typeof ResizeObserver === 'function') {
+      resize = new ResizeObserver(entries => paint(Math.floor(entries[0].contentRect.width)));
+      resize.observe(chart);
+    } else paint(chart.clientWidth);
+  }
+
+  function method(a, model) {
+    if (a.finalized) return '<p>마감이 확정되어 실제 누계를 표시합니다. 잔여 매출은 더하지 않습니다.</p>';
+    const b = a.boundary;
+    const base = b.adjustmentMethod === 'business-days' ? '비교할 실적이 부족해 전체 영업일 중 경과한 비율을 사용했습니다.'
+      : b.adjustmentMethod === 'opening' ? '첫 영업일은 과거 첫날 매출 비중이 높은 월에 더 큰 가중치를 줍니다.'
+      : b.adjustmentDate ? '같은 수금 단계의 평균 진행률 '+pct(b.baseProgress)+'에 '+dateText(b.adjustmentDate)+'까지의 매출 속도를 반영했습니다. 전 영업일까지의 관측치와 과거 진행률 간 차이를 절반만 적용하며 보정 폭을 제한합니다.'
+      : '과거 확정월에서 수금 단계와 영업일 위치가 같은 시점의 누계 비중을 사용합니다.';
+    const explanation = a.mbo > 0
+      ? '<p>'+base+'</p><p>월 MBO '+money(a.mbo,2)+' × 기대 진행률 '+pct(b.progressForGoal)+' = 기준일 목표 '+money(b.goal,2)+'</p>'+
+        '<p>실제 누계 '+money(a.current,2)+' ÷ 기준일 목표 = 기준일 달성률 '+pct(b.paceRate)+'<br>예상 마감은 월 MBO에 반올림 전 달성률을 곱한 '+money(a.forecast,2)+'입니다. 목표를 초과할 수 있습니다.</p>'
+      : '<p>유효한 월 목표가 없어 과거 마감액과 잔여 매출 패턴으로 추정합니다.</p>';
+    const samples = model?.historySamples || [];
+    return explanation + (samples.length ? '<div class="sf-samples">'+samples.map(s =>
+      '<span>'+dateText(s.cut)+' <b>'+pct(s.progress)+'</b></span>').join('')+'</div><p>각 비교일의 실적을 해당 월 최종 매출로 나눈 값입니다. 주문 시점이나 반품에 따라 실제 마감과 차이가 날 수 있습니다.</p>' : '');
+  }
+
+  function summary(a, index, schedule, monthly, kpis) {
+    const next = (schedule || []).map((date,i) => [date,i+1]).find(([date]) => date && date >= a.last);
+    const final = a.finalized, remaining = a.remainingBiz;
+    const daily = remaining ? (a.forecast-a.current)/remaining : 0;
+    const gap = a.forecast-a.mbo;
+    const tone = a.mbo > 0 ? (gap >= 0 ? 'positive' : 'negative') : 'neutral';
+    const model = window.__SF_FORECAST_V81;
+    const status = final ? '마감 확정' : '잔여 '+remaining+'영업일';
+    const comparison = a.mbo>0 ? (gap===0?'목표 일치':money(Math.abs(gap),2)+(gap>=0?' 초과':' 부족')) : '월 목표 미입력';
+    const detail = !final && a.mbo > 0 && remaining && gap < 0
+      ? '예상 일평균보다 <strong>'+money(-gap/remaining,2)+'</strong> 더 필요합니다.'
+      : final ? '마감 실적 '+money(a.current,2) : a.mbo > 0 ? '현재 추세로는 목표를 달성할 전망입니다.' : '월 MBO 입력 후 필요한 매출을 계산합니다.';
+    const row = (label,value) => '<div><dt>'+label+'</dt><dd>'+value+'</dd></div>';
+    const controls = '<div class="sf-plot-switch" role="group" aria-label="추세 그래프">' +
+      '<button type="button" data-plot="daily" aria-controls="sfDaily">일별 누계</button>'+
+      '<button type="button" data-plot="monthly" aria-controls="sfMonthly">월별 마감</button></div>';
+    const previous = a.hist.at(-1);
+    return '<div class="sf-decision"><div class="sf-chart-pane">' +
+      '<div class="sf-chart-header"><h4>매출 추이 <small>억 원</small></h4>'+controls+'</div>'+
+      '<div id="sfDaily"><div class="sf-keys"><span>실제 누계</span><span>'+Number(previous.slice(5))+'월 누계</span>'+(final?'':'<span>예상 마감</span>')+'</div>'+
+      '<div class="sf-plot" role="slider" tabindex="0" aria-label="일자별 실적 조회" aria-valuemin="1"></div><div class="sf-readout"></div></div>'+
+      '<div id="sfMonthly" hidden>'+monthly+'</div></div>' +
+      '<aside class="sf-action"><header><h4>'+(final?'마감 결과':'목표 달성까지')+'</h4><span>'+status+'</span></header>'+
+      '<div class="sf-callout '+tone+'"><span>'+(final?'월 목표 대비':'예상 마감 기준')+'</span><strong>'+comparison+'</strong></div>'+
+      '<dl>'+(!final && remaining ? row('목표 달성에 필요한 일평균',a.mbo ? money(a.needDaily,2) : '—')+row('예상 잔여 매출 일평균',money(daily,2)) : row('월 MBO',a.mbo ? money(a.mbo,2) : '—')+row('목표 달성률',pct(a.forecastRate)))+
+      row('최근 '+a.recent3Months.length+'개월 마감 평균',money(a.recent3CloseAvg,2))+
+      (!final&&next?row(next[1]+'차 수금내역서 발행',dateText(next[0])+(next[0]===a.last?' · 기준일':'')):'')+
+      '</dl><p>'+detail+(!final && a.boundary.early ? ' 월초 3영업일은 주문 시점에 따라 예측 변동이 큽니다.' : '')+'</p></aside></div>'+
+      '<details class="sf-explanation"><summary>'+(final?'마감 결과 상세':'예측 근거와 비교 실적')+'</summary>'+
+      '<div class="sf-method">'+method(a,model?.month===a.month?model:null)+'</div>'+kpis+'</details>';
+  }
+
+  function mount(sec, a, index) {
+    resize?.disconnect();
+    if (!a) return;
+    const host = sec.querySelector('#sfDaily');
+    if (!host) return;
+    const monthly = sec.querySelector('#sfMonthly');
+    function show(key) {
+      mode = key;
+      host.hidden = key !== 'daily';
+      monthly.hidden = key !== 'monthly';
+      for (const b of sec.querySelectorAll('[data-plot]')) b.setAttribute('aria-pressed', String(b.dataset.plot === key));
+      if (!monthly.hidden) {
+        const scroll = monthly.querySelector('.sf-radar-trend-scroll');
+        if (scroll) window.SFSalesPace.showRecent(scroll);
+      }
+    }
+    for (const b of sec.querySelectorAll('[data-plot]')) b.onclick = () => show(b.dataset.plot);
+    show(mode);
+    drawDaily(host, a, index);
+  }
+  window.SFClosing = {summary, mount, series};
+})();
+
+;
 /* month-labels-v112.js */
 (()=>{
 'use strict';

@@ -298,20 +298,48 @@ await test('superseded bootstrap response cannot hydrate data or mark a stale re
 });
 
 function forecastRuntime(){
+  const events=new EventTarget();
   const current=249.96e8,uploaded=[row('2026-10-20',current),row('2026-09-01',130e8),row('2026-09-29',120e8),row('2026-08-03',125e8),row('2026-08-31',125e8)];
-  const document={querySelector:s=>s==='#month'?{value:'2026-10'}:s==='#mbo'?{value:'250'}:null,querySelectorAll:()=>[],addEventListener:()=>{}};
-  const local=storage({sales_forecast_v16:JSON.stringify({up:uploaded,mbo:{'2026-10':250},sched:{}})}),window={SFDataReliability:R,__sfSharedMeta:{sourceFiles:[{month:'2026-10',fileName:'261026.xlsx',lastDate:'2026-10-20'}]},SEED_DATA:{dailyRecords:[],krHolidays2026:{'2026-10-09':'한글날'},customHolidaysByMonth:{}},addEventListener:()=>{},dispatchEvent:()=>{}};
+  const month={value:'2026-10'},changes=[];
+  const document={querySelector:s=>s==='#month'?month:s==='#mbo'?{value:'250'}:null,
+    querySelectorAll:()=>[],addEventListener:(name,fn)=>{if(name==='change')changes.push(fn);}};
+  const local=storage({sales_forecast_v16:JSON.stringify({up:uploaded,mbo:{'2026-10':250},sched:{}})}),window={SFDataReliability:R,__sfSharedMeta:{sourceFiles:[{month:'2026-10',fileName:'261026.xlsx',lastDate:'2026-10-20'}]},SEED_DATA:{dailyRecords:[],krHolidays2026:{'2026-10-09':'한글날'},customHolidaysByMonth:{}},addEventListener:events.addEventListener.bind(events),dispatchEvent:events.dispatchEvent.bind(events)};
   const context=vm.createContext({window,document,localStorage:local,setTimeout:()=>0,clearTimeout:()=>{},requestAnimationFrame:()=>{},Event});
   vm.runInContext(fs.readFileSync(new URL('../sales-pace.js',import.meta.url),'utf8'),context);
   vm.runInContext(fs.readFileSync(new URL('../boundary-forecast-v113.js',import.meta.url),'utf8'),context);
-  const radar=fs.readFileSync(new URL('../decision-radar-v93.js',import.meta.url),'utf8').replace('render();setTimeout(render,700);window.__SF_DECISION_RADAR_V94=true;','window.__radarTest={analyze,trendSvg,KEY,biz};');
+  const radar=fs.readFileSync(new URL('../decision-radar-v93.js',import.meta.url),'utf8').replace('schedule();\nwindow.__SF_DECISION_RADAR_V94=true;','window.__radarTest={analyze,trendSvg,KEY,biz};');
   vm.runInContext(radar,context);
-  const progress=fs.readFileSync(new URL('../forecast-progress-v81.js',import.meta.url),'utf8').replace('function schedule(delay=60)','window.__forecastTest=patch;function schedule(delay=60)');vm.runInContext(progress,context);
+  vm.runInContext(fs.readFileSync(new URL('../forecast-progress-v81.js',import.meta.url),'utf8'),context);
   window.__SF_SHARED_CLOSED={'2026-10':[...window.__radarTest.KEY]};
-  return{window,current};
+  window.dispatchEvent(new Event('sf-core-ready'));
+  return {window,current,local,select(value){
+    month.value=value;
+    for (const change of changes) change({target:{id:'month'}});
+  }};
 }
+await test('production forecast reacts synchronously to committed settings, data corrections and month switches',()=>{
+  const {window,local,current,select}=forecastRuntime();
+  const initial=window.__SF_FORECAST_V81;
+  assert.equal(initial.mbo,250e8);
+  assert.ok(Object.isFrozen(initial.dailies)&&Object.isFrozen(initial.businessDates));
+  const snapshot=JSON.parse(local.getItem('sales_forecast_v16'));
+  local.salesSnapshot=()=>snapshot;
+  snapshot.mbo['2026-10']=310;
+  window.dispatchEvent(new Event('sf-settings-committed'));
+  assert.equal(window.__SF_FORECAST_V81.mbo,310e8);
+  snapshot.up[0].a=current-8;
+  window.dispatchEvent(new Event('sf-data-refreshed'));
+  assert.equal(window.__SF_FORECAST_V81.forecast,current-8);
+  assert.equal(initial.dailies['2026-10-20'],current);
+  select('2026-09');
+  assert.equal(window.__SF_FORECAST_V81.month,'2026-09');
+  assert.equal(window.__SF_FORECAST_V81.forecast,250e8);
+  select('2026-11');
+  assert.equal(window.__SF_FORECAST_V81,null);
+  assert.equal(window.__SF_PROGRESS_DETAIL,null);
+});
 await test('actual radar and top forecast collapse to booked sales when all eight vendors close',()=>{
-  const {window,current}=forecastRuntime();const analysis=window.__radarTest.analyze();window.__forecastTest();
+  const {window,current}=forecastRuntime();const analysis=window.__radarTest.analyze();
   assert.equal(analysis.allClosed,true);assert.equal(analysis.last,'2026-10-26');assert.equal(analysis.salesLast,'2026-10-20');assert.equal(analysis.forecast,current);assert.equal(analysis.needDaily,0);assert.equal(window.__SF_FORECAST_V81.date,'2026-10-26');assert.equal(window.__SF_FORECAST_V81.salesLast,'2026-10-20');assert.equal(window.__SF_FORECAST_V81.forecast,current);assert.equal(window.__SF_FORECAST_V81.allClosed,true);
   assert.equal(analysis.mboMet,false);assert.equal(analysis.closeSignal,'마감완료 · MBO 미달');
   const chart=window.__radarTest.trendSvg(analysis);assert.ok(!chart.includes('-0.0억'),'a displayed achieved target must not show a negative zero shortfall');assert.match(chart,/최근 3개월 평균/);
@@ -373,7 +401,8 @@ await test('absent goals use historical sales and absent progress uses actual bu
 });
 await test('radar and top forecast use the same date, pace target and unrounded projection',()=>{
   const {window}=forecastRuntime();window.__SF_SHARED_CLOSED={'2026-10':[]};
-  const radar=window.__radarTest.analyze();window.__forecastTest();
+  window.dispatchEvent(new Event('sf-vendor-close-change'));
+  const radar=window.__radarTest.analyze();
   const top=window.__SF_FORECAST_V81;
   assert.equal(radar.allClosed,false);assert.equal(top.allClosed,false);
   assert.equal(radar.last,top.date);assert.equal(radar.boundary.goal,top.goal);
