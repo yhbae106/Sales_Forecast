@@ -20,10 +20,29 @@ const destinations=[
   ['mbo','제품군 MBO',()=>panel('#groupTargetTable')],
   ['sku','3단계 SKU',()=>panel('#v51CompareTable')]
 ];
+const shortName={overview:'요약',radar:'전망',vendor:'업체',group:'제품군',mbo:'MBO',sku:'SKU'};
+let activeSection='';
+const inView=new Map();
+function markCurrent(current){
+ if(!current||current===activeSection)return;
+ activeSection=current;
+ for(const b of document.querySelectorAll('#sfSectionNav button'))b.setAttribute('aria-current',String(b.dataset.sfJump===current));
+}
+function updateSection(){
+ const bottom=window.scrollY+window.innerHeight>=document.documentElement.scrollHeight-4;
+ const section=destinations.find(([, , resolve])=>inView.get(resolve()));
+ markCurrent(bottom&&panel('#v51CompareTable')?'sku':section?.[0]);
+}
+const track=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+ for (const entry of entries) inView.set(entry.target,entry.isIntersecting);
+ updateSection();
+},{rootMargin:'-65px 0px -55% 0px'}):null;
+if(track)document.addEventListener('scrollend',updateSection);
 function navigation(){
   const cards=$('#cards');if(!cards)return;let nav=$('#sfSectionNav');
-  if(!nav){nav=document.createElement('nav');nav.id='sfSectionNav';nav.className='sf-section-nav';nav.setAttribute('aria-label','대시보드 구역 바로가기');const label=document.createElement('span');label.className='sf-nav-label';label.textContent='바로가기';nav.appendChild(label);for(const[key,text]of destinations){const b=document.createElement('button');b.type='button';b.dataset.sfJump=key;b.textContent=text;nav.appendChild(b)}($('#sfOverviewHead')||cards).insertAdjacentElement('beforebegin',nav)}
-  for(const[key,,resolve]of destinations){const target=resolve(),button=nav.querySelector('[data-sf-jump="'+key+'"]');if(button)button.hidden=!target;if(target){target.classList.add('sf-jump-target');target.setAttribute('tabindex','-1')}}
+  if(!nav){nav=document.createElement('nav');nav.id='sfSectionNav';nav.className='sf-section-nav';nav.setAttribute('aria-label','대시보드 구역 바로가기');const label=document.createElement('span');label.className='sf-nav-label';label.textContent='바로가기';nav.appendChild(label);for(const[key,text]of destinations){const b=document.createElement('button');b.type='button';b.dataset.sfJump=key;b.setAttribute('aria-label',text);b.setAttribute('aria-current',String(key==='overview'));
+ b.innerHTML='<span class="sf-nav-long">'+text+'</span><span class="sf-nav-short">'+shortName[key]+'</span>';nav.appendChild(b)}($('#sfOverviewHead')||cards).insertAdjacentElement('beforebegin',nav)}
+  for(const[key,,resolve]of destinations){const target=resolve(),button=nav.querySelector('[data-sf-jump="'+key+'"]');if(button)button.hidden=!target;if(target){track?.observe(target);target.classList.add('sf-jump-target');target.setAttribute('tabindex','-1')}}
 }
 function applyGroupSearch(){
   const input=$('#sfGroupSearch'),count=$('#sfGroupSearchCount'),clear=$('#sfGroupSearchClear'),note=$('#sfGroupSearchEmpty');if(!input)return;
@@ -37,11 +56,11 @@ function groupSearch(){
   const sec=panel('#groupTable'),table=sec?.querySelector('.table');if(!sec||!table)return;
   if(!$('#sfGroupSearch')){const bar=document.createElement('div');bar.className='sf-group-filter';bar.innerHTML='<label for="sfGroupSearch">제품군 찾기 <input id="sfGroupSearch" type="search" placeholder="예: 릭시아나" autocomplete="off" aria-controls="groupTable" aria-describedby="sfGroupSearchCount"></label><button id="sfGroupSearchClear" type="button" hidden>검색 지우기</button><span id="sfGroupSearchCount" class="sf-group-count" role="status" aria-live="polite"></span>';table.insertAdjacentElement('beforebegin',bar);const note=document.createElement('p');note.id='sfGroupSearchEmpty';note.className='sf-group-filter-note';note.hidden=true;bar.insertAdjacentElement('afterend',note)}applyGroupSearch();
 }
-document.addEventListener('click',e=>{const jump=e.target.closest('[data-sf-jump]');if(jump){const target=destinations.find(([key])=>key===jump.dataset.sfJump)?.[2]();if(target){target.scrollIntoView({behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});target.focus({preventScroll:true})}return}if(e.target.closest('#sfGroupSearchClear')){const input=$('#sfGroupSearch');if(input){input.value='';applyGroupSearch();window.sfRefreshGroupForecastItems?.();input.focus()}}});
+document.addEventListener('click',e=>{const jump=e.target.closest('[data-sf-jump]');if(jump){const target=destinations.find(([key])=>key===jump.dataset.sfJump)?.[2]();if(target){markCurrent(jump.dataset.sfJump);window.sfPrepareSection?.(jump.dataset.sfJump);target.scrollIntoView({behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});target.focus({preventScroll:true})}return}if(e.target.closest('#sfGroupSearchClear')){const input=$('#sfGroupSearch');if(input){input.value='';applyGroupSearch();window.sfRefreshGroupForecastItems?.();input.focus()}}});
 document.addEventListener('input',e=>{if(e.target?.id==='sfGroupSearch'){applyGroupSearch();window.sfRefreshGroupForecastItems?.()}});
 window.addEventListener('sf-product-table-rendered',groupSearch);
 window.addEventListener('sf-radar-rendered',navigation);
 window.addEventListener('sf-layout-updated',()=>{navigation();groupSearch()});
 window.addEventListener('sf-detail-shell-ready',()=>requestAnimationFrame(arrange));
-arrange();window.addEventListener('sf-core-ready',()=>requestAnimationFrame(arrange),{once:true});window.addEventListener('sf-v61-ready',()=>requestAnimationFrame(arrange),{once:true});document.addEventListener('change',e=>{if(e.target?.id==='month')requestAnimationFrame(arrange)});
+arrange();
 })();

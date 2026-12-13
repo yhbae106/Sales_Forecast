@@ -8,9 +8,14 @@ function cloneCard(c,key,label,sub){if(!c)return null;const x=c.cloneNode(true);
 function makeGapCard(key,label,value,sub,good){const c=document.createElement('div');c.className='card';c.dataset.kpiKey=key;c.innerHTML=`<div class="label">${label}</div><div class="value ${good?'good':'bad'}">${value}</div><div class="sub">${sub}</div>`;return c}
 let busy=false,queued=false,engineGapBasis=null;
 function text(el,value){if(!el)return false;const next=String(value);if(el.textContent===next)return false;el.textContent=next;return true}
-function gapCard(card,value,sub){if(!card)return false;const v=card.querySelector('.value');let changed=text(v,value==null?'계산 대기':value.toFixed(1)+'억');changed=text(card.querySelector('.sub')||card.querySelector('.sf-state-meta'),sub)||changed;if(v){v.classList.remove('good','bad','warn','info');v.classList.add(value==null?'info':value===0?'good':'bad')}return changed}
+const formatGap=value=>value>0&&value<.05?'<0.05억':value.toFixed(1)+'억';
+function gapCard(card,value,sub){if(!card)return false;const v=card.querySelector('.value');let changed=text(v,value==null?'계산 대기':formatGap(value));changed=text(card.querySelector('.sub')||card.querySelector('.sf-state-meta'),sub)||changed;if(v){v.classList.remove('good','bad','warn','info');v.classList.add(value==null?'info':value===0?'good':'bad')}return changed}
 function measures(m){
- const mbo=num(m.mbo.querySelector('.value')?.textContent),cur=num(m.current.querySelector('.value')?.textContent);
+ const value=window.__SF_FORECAST_V81;
+ const ready=value?.month===$('#month')?.value&&Number.isFinite(value?.mbo);
+ const displayMbo=num(m.mbo.querySelector('.value')?.textContent);
+ const mbo=ready&&displayMbo!=null?value.mbo/1e8:displayMbo;
+ const cur=ready?value.effectiveCurrent/1e8:num(m.current.querySelector('.value')?.textContent);
  const forecast=window.__SF_FORECAST_V81,month=$('#month')?.value;
  // The forecast engine owns collection/holiday/boundary calculations. Reuse its
  // completed result after its asynchronous update; this module only presents it.
@@ -22,7 +27,19 @@ function measures(m){
  if(m.paceBaseGap)engineGapBasis={key:basisKey,gap:num(m.paceBaseGap.querySelector('.value')?.textContent)};
  const baseGap=engineGapBasis?.key===basisKey?engineGapBasis.gap:null;
  const paceGap=hasForecast&&paceCurrent!=null?Math.max(0,target-paceCurrent):baseGap!=null?baseGap:target!=null&&cur!=null?Math.max(0,target-cur):null;
- return{mbo,cur,target,paceCurrent,mboGap,paceGap,mboRate:mbo&&cur!=null?(cur/mbo*100).toFixed(1)+'%':'-',paceRate:target&&paceCurrent!=null?window.SFSalesPace.formatRate(hasForecast?(forecast.paceRate??paceCurrent/target):paceCurrent/target):'-'};
+ return{mbo,cur,target,paceCurrent,mboGap,paceGap,mboRate:mbo&&cur!=null?window.SFSalesPace.formatRate(cur/mbo):'-',paceRate:target&&paceCurrent!=null?window.SFSalesPace.formatRate(hasForecast?(forecast.paceRate??paceCurrent/target):paceCurrent/target):'-'};
+}
+const cardIcons={
+ current:'M3 20h18 M6 16v-5 M12 16V4 M18 16V8',
+ forecast:'M3 17l6-6 4 4 8-10 M15 5h6v6',
+ paceRate:'M20.5 15a9 9 0 1 1-11-11.7 M16 12a4 4 0 1 1-4-4 M12 12l8-8 M16.5 3.5V7H20',
+ mboGap:'M4 5h16v14H4z M4 10h16 M9 15h6'
+};
+function decorate(cards){
+ for(const [key,path] of Object.entries(cardIcons)){
+  const card=cards[key];
+  if(card?.insertAdjacentHTML&&!card.querySelector('.sf-mini'))card.insertAdjacentHTML('beforeend','<svg class="sf-mini" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+path+'"/></svg>');
+ }
 }
 function apply(){
  if(busy)return;const cards=$('#cards');if(!cards)return;let m=cardMap();
@@ -32,17 +49,31 @@ function apply(){
  busy=true;
  try{
   const a=measures(m),{mbo,cur,target,paceCurrent,mboGap,paceGap,mboRate,paceRate}=a;let changed=false;
-  const mboSub=mboGap==null?'목표·실적 확인 후 계산':mboGap>0?'현재 누계 대비 부족액':'MBO 이상 달성';
+  const mboSub=mboGap==null?'목표·실적 확인 후 계산':mboGap>0?'월 목표 '+mbo.toFixed(1)+'억 기준':'MBO 이상 달성';
   const paceSub=paceGap==null?'기준 목표·실적 확인 후 계산':paceGap>0?'기준 누계 대비 부족액':'기준 이상 확보';
   if(fresh){
    const order = [
     cloneCard(m.current, 'current'), cloneCard(m.forecast, 'forecast'), cloneCard(m.paceRate, 'paceRate'),
-    makeGapCard('mboGap', 'MBO 부족액', mboGap==null?'계산 대기':mboGap.toFixed(1)+'억', mboSub, mboGap===0),
+    makeGapCard('mboGap', 'MBO 부족액', mboGap==null?'계산 대기':formatGap(mboGap), mboSub, mboGap===0),
     cloneCard(m.mbo, 'mbo'), cloneCard(m.mboRate, 'mboRate'), cloneCard(m.forecastRate, 'forecastRate'),
     cloneCard(m.paceTarget, 'paceTarget'),
-    makeGapCard('paceGap', '기준일 부족액', paceGap==null?'계산 대기':paceGap.toFixed(1)+'억', paceSub, paceGap===0),
+    makeGapCard('paceGap', '기준일 부족액', paceGap==null?'계산 대기':formatGap(paceGap), paceSub, paceGap===0),
    ];
-   cards.replaceChildren(...order);m=cardMap();changed=true;
+   cards.replaceChildren(...order);m=cardMap();decorate(m);changed=true;
+  }
+  if(window.__SF_FORECAST_V81?.month===$('#month')?.value&&Number.isFinite(window.__SF_FORECAST_V81?.mbo)){
+   const model=window.__SF_FORECAST_V81;
+   const sub=card=>card?.querySelector('.sub')||card?.querySelector('.sf-state-meta');
+   const actualSub=mbo>0?'월 목표의 '+mboRate:model.date;
+   changed=text(sub(m.current),actualSub)||changed;
+   for(const [key,amount] of [['current',model.effectiveCurrent],['forecast',model.forecast],['mboGap',Math.max(0,model.mbo-model.effectiveCurrent)]]){
+    const node=m[key]?.querySelector('.value');
+    if(node&&Number.isFinite(amount)&&(key!=='mboGap'||mbo>0)){const label=window.SFSalesPace.decimal(Math.round(amount),0)+'원';if(node.title!==label)node.title=label}
+   }
+   const delta=(model.forecast-model.mbo)/1e8;
+   const deltaLabel=Math.abs(delta)<.05&&delta!==0?'0.05억 미만':Math.abs(delta).toFixed(1)+'억';
+   if(mbo>0)changed=text(sub(m.forecast),delta===0?'월 목표 일치':'목표 대비 '+deltaLabel+(delta>0?' 초과':' 부족'))||changed;
+   if(model.boundary?.finalized&&!window.__SF_UI_TEXT?.['kpi.forecast'])changed=text(m.forecast.querySelector('.label'),'마감 실적')||changed;
   }
   changed=gapCard(m.mboGap,mboGap,mboSub)||changed;changed=gapCard(m.paceGap,paceGap,paceSub)||changed;
   const pace = m.paceRate;
@@ -53,22 +84,21 @@ function apply(){
     const above = rate.classList.contains('good');
     pace.dataset.pace = comparable ? (above ? 'above' : 'below') : 'unknown';
     const comparison = !comparable ? '비교 기준 대기' : above ? '기준 이상' : '기준 미달';
-    const adjusted = paceCurrent != null && cur != null && Math.abs(paceCurrent-cur) > .05;
-    changed = text(pace.querySelector('.sub'), comparable ? comparison+' · '+(adjusted?'보정':'실제')+' 누계 ÷ 기준일 목표' : comparison) || changed;
+    changed = text(pace.querySelector('.sub')||pace.querySelector('.sf-state-meta'), comparable ? comparison+' · 목표 '+target.toFixed(1)+'억' : comparison) || changed;
   }
   let sum=$('#kpiFlowSummary');if(!sum){sum=document.createElement('section');sum.id='kpiFlowSummary';sum.className='panel kpi-flow-summary';cards.insertAdjacentElement('afterend',sum);changed=true}
   const signature=JSON.stringify(a);
   if(sum.dataset.kpiSignature!==signature){
    sum.dataset.kpiSignature=signature;
    const adjusted=paceCurrent!=null&&cur!=null&&Math.abs(paceCurrent-cur)>.05;
-   sum.innerHTML=`<div class="kpi-flow-row"><span class="kpi-flow-title">MBO 기준</span><span class="kpi-flow-main">${mbo==null?'-':mbo.toFixed(1)+'억'} → 현재 ${cur==null?'-':cur.toFixed(1)+'억'} → <strong>${mboRate}</strong></span><span class="kpi-flow-gap">부족액 <strong>${mboGap==null?'-':mboGap.toFixed(1)+'억'}</strong></span></div><div class="kpi-flow-row"><span class="kpi-flow-title">기준일 목표</span><span class="kpi-flow-main">${target==null?'-':target.toFixed(1)+'억'} → ${adjusted?'보정 누계':'현재'} ${paceCurrent==null?'-':paceCurrent.toFixed(1)+'억'} → <strong>${paceRate}</strong></span><span class="kpi-flow-gap">부족액 <strong>${paceGap==null?'-':paceGap.toFixed(1)+'억'}</strong></span></div>`;
+   sum.innerHTML=`<div class="kpi-flow-row"><span class="kpi-flow-title">MBO 기준</span><span class="kpi-flow-main">${mbo==null?'-':mbo.toFixed(1)+'억'} → 현재 ${cur==null?'-':cur.toFixed(1)+'억'} → <strong>${mboRate}</strong></span><span class="kpi-flow-gap">부족액 <strong>${mboGap==null?'-':formatGap(mboGap)}</strong></span></div><div class="kpi-flow-row"><span class="kpi-flow-title">기준일 목표</span><span class="kpi-flow-main">${target==null?'-':target.toFixed(1)+'억'} → ${adjusted?'보정 누계':'현재'} ${paceCurrent==null?'-':paceCurrent.toFixed(1)+'억'} → <strong>${paceRate}</strong></span><span class="kpi-flow-gap">부족액 <strong>${paceGap==null?'-':formatGap(paceGap)}</strong></span></div>`;
    changed=true;
   }
   const oldHelp=sum.nextElementSibling;if(oldHelp?.querySelector?.('.help'))oldHelp.style.display='none';
   if(changed)window.dispatchEvent(new Event('sf-kpi-layout-updated'));
  }finally{busy=false}
 }
-function schedule(){if(queued)return;queued=true;setTimeout(()=>{queued=false;apply()},0)}
+function schedule(){if(queued)return;queued=true;const enqueue=typeof queueMicrotask==='function'?queueMicrotask:setTimeout;enqueue(()=>{queued=false;apply()})}
 const detailToggle = $('#sfKpiDetails');
 if (detailToggle) detailToggle.addEventListener('click', () => {
  const open = detailToggle.getAttribute('aria-expanded') !== 'true';
@@ -81,5 +111,5 @@ window.addEventListener('sf-master-mode-change', event => {
  if (settings && event.detail?.on) settings.open = true;
 });
 addStyle();const obs=new MutationObserver(schedule);const start=()=>{const c=$('#cards');if(c){obs.observe(c,{childList:true,subtree:true,characterData:true});apply()}else setTimeout(start,100)};
-start();document.addEventListener('change',e=>{if(e.target?.id==='month')setTimeout(apply,30)});window.addEventListener('sf-settings-committed',()=>setTimeout(apply,30));
+start();window.addEventListener('sf-forecast-updated',schedule);
 })();

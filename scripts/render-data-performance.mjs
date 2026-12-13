@@ -13,7 +13,7 @@ const serialize=value=>JSON.parse(JSON.stringify(value));
 
 function loadRuntime(dir,seed,initial){
   const events=new Map(),stored=new Map(),calls={reads:0,largeParses:0};
-  const nodes={'#month':{value:month},'#groupTarget':{value:group},'#groupMbo':{value:''},
+  const nodes={'#month':{value:month},'#groupTarget':{value:group,options:[{value:group}]},'#groupMbo':{value:''},
     '#groupTargetTable':{closest:()=>null,style:{},dataset:{},innerHTML:''},
     '#decisionRadarV93':{querySelector:()=>null,innerHTML:'',dataset:{}},
     '#decisionRadarV93Style':{},'#decisionRadarV105Style':{}};
@@ -30,7 +30,7 @@ function loadRuntime(dir,seed,initial){
       setItem(key,value){if(failWrites)throw new Error('storage full');stored.set(key,value);}
     },
     JSON:{parse(raw){if(raw.length>100000)calls.largeParses++;return JSON.parse(raw);},stringify:JSON.stringify},
-    setTimeout:()=>0,clearTimeout(){},requestAnimationFrame:()=>0,Event
+    setTimeout:()=>0,clearTimeout(){},requestAnimationFrame:()=>0,Event,CustomEvent
   });
   const set=(state,key=storeKey)=>stored.set(key,JSON.stringify(state));
   if(initial)set(initial);

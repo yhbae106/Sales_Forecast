@@ -15,10 +15,18 @@
     return label + '%';
   }
 
+  // Thousands of cells share just two common formats per render.
+  const amountFormats = new Map();
+  function decimal(value, digits = 1) {
+    if (!amountFormats.has(digits)) amountFormats.set(digits, new Intl.NumberFormat('ko-KR',
+      {minimumFractionDigits: digits, maximumFractionDigits: digits}));
+    return amountFormats.get(digits).format(value <= 0 && value > -.5 * 10 ** -digits ? 0 : value);
+  }
+
   function formatAmount(amount, mbo) {
     const value = amount / 1e8, target = mbo / 1e8;
     const digits = mbo > 0 ? displayDigits(value, target, 8) : 1;
-    const format = (n, d) => n.toLocaleString('ko-KR', {minimumFractionDigits:d, maximumFractionDigits:d});
+    const format = decimal;
     if (mbo > 0 && amount !== mbo && value.toFixed(digits) === target.toFixed(digits)) {
       return (amount < mbo ? '< ' : '> ') + format(target, 1);
     }
@@ -43,7 +51,30 @@
     return '<td class="' + tone + '" data-sf-rate="' + (available ? rate : '') + '"' + tooltip + '>' + label + '</td>';
   }
 
+  // Largest remainders conserve the won total and keep returns from assigning
+  // a negative sales requirement. Only eligible (open) vendors are passed in.
+  function allocateWon(amount, keys, weights) {
+    if (!keys.length) return {};
+    const total = Math.max(0, Math.round(amount));
+    const positive = keys.map(k => Math.max(0, Number(weights[k]) || 0));
+    const sum = positive.reduce((a, b) => a + b, 0);
+    const allocations = {}, fractions = [];
+    let left = total;
+    keys.forEach((key, i) => {
+      const share = total * (sum ? positive[i] / sum : 1 / keys.length);
+      const whole = Math.floor(share);
+      allocations[key] = whole;
+      left -= whole;
+      fractions.push({key, fraction:share - whole});
+    });
+    fractions.sort((a, b) => b.fraction - a.fraction);
+    for (let i = 0; i < left; i++) allocations[fractions[i].key]++;
+    return allocations;
+  }
+
   function readCell(element) {
+    const won = element.dataset?.sfAmountWon;
+    if (won !== undefined) return won === '' ? null : Number(won) / 1e8;
     const raw = element.dataset?.sfRate;
     if (raw === undefined) return undefined;
     return raw === '' ? null : Number(raw) * 100;
@@ -66,5 +97,16 @@
     }
   }
 
-  window.SFSalesPace = {cell, readCell, formatWorksheet, formatRate, formatAmount};
+  const recent = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) if (isIntersecting) {
+      recent.unobserve(target);
+      target.scrollLeft = target.scrollWidth;
+    }
+  }, {rootMargin: '320px 0px'});
+  function showRecent(box) {
+    if (recent) recent.observe(box);
+    else box.scrollLeft = box.scrollWidth;
+  }
+
+  window.SFSalesPace = {allocateWon, showRecent, decimal, cell, readCell, formatWorksheet, formatRate, formatAmount};
 })();

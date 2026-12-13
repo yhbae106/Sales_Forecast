@@ -228,4 +228,13 @@ test('single vendor retains pack expansion without duplicate vendor subtotals',(
  assert.match(f.compare.innerHTML,/data-sku-v115-fold="f\d+"/);
  assert.doesNotMatch(f.compare.innerHTML,/SKU 소계|data-sku-v115-fold="s/);
 });
+
+test('whole assortment pages retain every matching SKU in the workbook',()=>{
+ const rows=Array.from({length:211},(_,i)=>({date:'2026-10-22',vendor:A,productGroup:G2,material:'품목-'+i,amount:i+1}));
+ const f=fixture({rows});
+ const data=f.window.__SF_SKU_VENDOR_EXPORT;
+ assert.equal(data.rows.length,data.count+1);
+ assert.equal(data.rows.filter(r=>String(r[0]).startsWith('품목-')).length,211);
+ assert.equal(f.compare.innerHTML.match(/<tbody>(.*?)<\/tbody>/s)[1].match(/<tr>/g).length,40);
+});
 console.log(`PRODUCT SELECTION: ${passed} behavioral checks passed`);

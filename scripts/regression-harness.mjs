@@ -206,7 +206,7 @@ if (!upperHistory.includes('font-weight:950')) fail('current-month vendor values
 if(!upperHistory.includes('#vendorTable.v39-history tr.subtotal td.v39-rate-good')||!upperHistory.includes('#vendorTable.v39-history tr.subtotal td.v39-rate-bad'))fail('subtotal vendor pace colors must override generic table styles');
 if(!unified.includes('#groupTargetTable td.v61-pos')||!unified.includes('#groupTargetTable td.v61-neg'))fail('product MBO summary colors must override generic table styles');
 
-if (!upperHistory.includes('scrollLeft=box.scrollWidth')) fail('vendor history must open on the recent-month side while keeping older months scrollable');
+if (!upperHistory.includes('SFSalesPace.showRecent(box)') || !read('sales-pace.js').includes('target.scrollLeft = target.scrollWidth')) fail('vendor history must open on the recent-month side while keeping older months scrollable');
 for(const field of ['기준일 기대 누계','전월 동일시점 대비 증감','확정월 동일시점 대비 증감','기준일 대비 매출률']){
  if(!upperHistory.includes(field))fail('vendor table missing same-stage comparator: '+field);
 }
@@ -234,7 +234,7 @@ if(unified.includes('rate:avg?now/avg:0'))fail('product/SKU rates must not compa
 const groupRenderAt=unified.indexOf("function renderGroup(){"),groupMonthAt=unified.indexOf("r.show.map(m=>th('m:'",groupRenderAt),groupCurrentAt=unified.indexOf("currentTh('now',mm",groupRenderAt);if(groupMonthAt<0||groupCurrentAt<groupMonthAt)fail('product-group table must keep historical months before current month');
 
 if (!detailShell.includes("window.dispatchEvent(new Event('sf-detail-shell-ready'))")) fail('detail shell ready event is missing');
-if (!detailShell.includes("r.d?.slice(0,7)<=m")) fail('SKU product-group options are limited to current month instead of comparison history');
+if (!detailShell.includes('entry.first<=m') || !detailShell.includes('if(first<=m)available.add(v)')) fail('SKU product-group options are limited to current month instead of comparison history');
 for (const label of ['확정월 평균','월 누계','기준일 기대 누계','전월 동일시점 대비 증감','확정월 동일시점 대비 증감','기준일 대비 매출률','업체 목표','추가 필요']) {
   if (!unified.includes(label)) fail('unified product-group MBO table missing column: ' + label);
 }
@@ -315,7 +315,7 @@ const gate=deployWorkflow.indexOf('node scripts/regression-harness.mjs');
 if(gate<0||gate>deployWorkflow.indexOf('actions/upload-pages-artifact'))fail('Pages upload must follow a successful data/runtime harness');
 try{await import('./reliability-regression.mjs');ok('production reliability behavioral regressions');}catch(error){fail('reliability regression: '+error.stack);}
 try{await import('./vendor-pace-regression.mjs');ok('vendor date-aligned pace regressions');}catch(error){fail('vendor pace regression: '+error.stack);}
-for(const suite of ['product-selection-regression.mjs','product-forecast-regression.mjs','mbo-display-regression.mjs','navigation-regression.mjs','kpi-display-regression.mjs','render-data-performance.mjs']){
+for(const suite of ['product-selection-regression.mjs','product-forecast-regression.mjs','forecast-backtest.mjs','mbo-display-regression.mjs','navigation-regression.mjs','overview-regression.mjs','kpi-display-regression.mjs','render-data-performance.mjs']){
   try{await import('./'+suite);ok(suite+' behavioral regressions');}catch(error){fail(suite+': '+error.stack);}
 }
 
