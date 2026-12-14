@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const source=fs.readFileSync(new URL('../kpi-layout-v37.js',import.meta.url),'utf8');
-const keys=['current','forecast','paceRate','mboGap','mbo','mboRate','forecastRate','paceTarget'];
-const labels=['MBO 목표','현재 누계','현재 MBO 달성률','예상 마감','예상 MBO 달성률','기준일 목표 누계','기준일 달성률','기준일 부족액'];
+const keys=['current','forecast','paceRate','mboGap','mbo','mboRate','forecastDelta','paceTarget'];
+const labels=['MBO 목표','현재 누계','현재 MBO 달성률','예상 마감','예상 마감 증감','기준일 목표 누계','기준일 달성률','기준일 부족액'];
 function fixture(initial={}){
   const elements=new Map(),timers=[],events=[],observers=[];
   let notifications=0,replacements=0;
@@ -30,7 +30,7 @@ function fixture(initial={}){
   }
   const cards=new Node('section');elements.set('#cards',cards);
   const month={value:initial.month||'2026-10'};elements.set('#month',month);
-  const fresh=(values=['260.0억','187.7억','72.2%','270.0억','103.8%','115.3억','162.8%','0.0억'])=>{
+  const fresh=(values=['260.0억','187.7억','72.2%','270.0억','—','115.3억','162.8%','0.0억'])=>{
     cards.children=labels.map((label,i)=>{const card=new Node();card.className='card';for(const [selector,text]of [['.label',label],['.value',values[i]],['.sub','engine explanation']]){card.fields[selector]=new Node();card.fields[selector]._text=text;}return card;});changed();
   };
   fresh(initial.values);
@@ -48,16 +48,43 @@ function test(name,fn){fn();passed++;console.log('KPI DISPLAY OK:',name);}
 
 test('restored layout keeps engine actual and forecast values with the four overview measures first',()=>{
   const f=fixture();assert.deepEqual(f.cards.children.map(c=>c.dataset.kpiKey),keys);
-  assert.equal(f.value('current'),'187.7억');assert.equal(f.value('forecast'),'270.0억');assert.equal(f.value('forecastRate'),'103.8%');
+  assert.equal(f.value('current'),'187.7억');assert.equal(f.value('forecast'),'270.0억');assert.equal(f.value('forecastDelta'),'—');
   assert.equal(f.value('mboGap'),'72.3억');assert.equal(f.value('paceGap'),'0.0억');assert.equal(f.card('paceTarget').querySelector('.sub').textContent,'engine explanation');
   assert.equal(f.replacements(),1);assert.equal(f.notifications(),1);
 });
 
-test('one detail cell beside forecast attainment keeps both values and refreshes its mobile status',()=>{
-  const f=fixture({values:['300.0억','129.3억','43.1%','266.2억','88.7%','145.6억','88.7%','16.4억']});
+test('the forecast change shows the recomputed date, sign and comparison without repeating the attainment rate',()=>{
+  const f=fixture();
+  const update=(change,finalized=false)=>{
+    f.window.__SF_FORECAST_V81={month:'2026-10',boundary:{finalized},forecastDelta:{date:'2026-10-02',previous:281.8603e8,change}};
+    f.mutate();f.flush();
+  };
+  update(-15.6331e8);
+  const card=f.card('forecastDelta'),value=card.querySelector('.value');
+  assert.equal(f.value('forecastDelta'),'−15.63억');
+  assert.equal(card.querySelector('.sub').textContent,'10/2 재계산 281.86억 대비');
+  assert.ok(value.classList.contains('bad'));
+  assert.equal(f.value('paceRate'),'162.8%');
+  update(2.01e8);
+  assert.equal(f.value('forecastDelta'),'+2.01억');
+  assert.ok(value.classList.contains('good'));
+  update(0);
+  assert.equal(f.value('forecastDelta'),'0.00억');
+  assert.ok(value.classList.contains('info'));
+  update(-500,true);
+  assert.equal(f.value('forecastDelta'),'0.01억 미만 감소');
+  assert.equal(card.querySelector('.label').textContent,'마감 실적 차이');
+  f.month.value='2026-11';f.mutate();f.flush();
+  assert.equal(f.value('forecastDelta'),'—');
+  assert.doesNotMatch(card.querySelector('.sub').textContent,/10\/2/);
+  assert.equal(f.replacements(),1);
+});
+
+test('one detail cell beside forecast change keeps both values and refreshes its mobile status',()=>{
+  const f=fixture({values:['300.0억','129.3억','43.1%','266.2억','—','145.6억','88.7%','16.4억']});
   const target=f.card('paceTarget'),gap=f.card('paceGap');
   assert.equal(f.cards.children.length,8);
-  assert.equal(f.cards.children[6],f.card('forecastRate'));
+  assert.equal(f.cards.children[6],f.card('forecastDelta'));
   assert.equal(f.cards.children[7],target);
   assert.equal(target.querySelector('.sf-pace-gap'),gap);
   assert.equal(f.value('paceTarget'),'145.6억');

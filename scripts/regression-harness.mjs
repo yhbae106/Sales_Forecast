@@ -334,7 +334,7 @@ if (!textEditor.includes("id='sfTextEditBtn'") && !textEditor.includes("id=\"sfT
 if (!textEditor.includes("window.addEventListener('sf-master-mode-change'")) fail('text editor is not gated by master mode changes');
 if (!textEditor.includes("typeof window.__sfPublishUiText!=='function'")) fail('text editor does not use shared uiText persistence');
 if (!kpiLayout.includes('data.kpiKey') && !kpiLayout.includes('dataset.kpiKey')) fail('KPI cards do not have stable semantic keys');
-for (const key of ['mbo','current','mboRate','mboGap','paceTarget','paceGap','forecast','forecastRate']) {
+for (const key of ['mbo','current','mboRate','mboGap','paceTarget','paceGap','forecast','forecastDelta']) {
   if (!kpiLayout.includes("'" + key + "'")) fail('KPI stable key missing: ' + key);
 }
 if (!kpiLayout.includes("sf-kpi-layout-updated")) fail('KPI layout does not notify text overrides after rerender');
