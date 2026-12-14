@@ -143,6 +143,10 @@ main.wrap #sfControls{padding:10px 16px!important;gap:5px 20px;margin-bottom:10p
 #cards.cards .card .label{font-size:13.5px!important;color:#d7e3f2!important;font-weight:650}
 #cards.cards .card .value{margin-top:8px;font-size:clamp(26px,2.15vw,34px)!important;font-weight:760!important;letter-spacing:-.026em!important}
 #cards.cards .card .sub{margin-top:6px;font-size:12px!important;color:#b9cce0!important}
+#cards.cards .card[data-kpi-key=forecastDelta] .value.bad{color:#ff8d9b!important}
+#cards.cards .card[data-kpi-key=forecastDelta] .value.good{color:#75e2b4!important}
+#cards.cards .card[data-kpi-key=forecastDelta] .value.info{color:#bacee2!important}
+#cards.cards .card[data-kpi-key=forecastDelta] .sub{word-break:keep-all;text-wrap:pretty}
 #cards.cards .card[data-kpi-key=mboGap] .value.bad{color:#f7cb8b!important}
 #cards.cards .card:nth-child(n+5){min-height:84px!important}
 #cards.cards .card:nth-child(n+5) .value{font-size:22px!important}

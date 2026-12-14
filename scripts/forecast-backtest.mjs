@@ -117,6 +117,27 @@ function examples() {
   near(opening.goalProgress,.2);
   assert.equal(opening.boundary.adjustmentMethod,'opening');
   assert.equal(opening.boundary.previousActual,null);
+  assert.equal(opening.forecastDelta,null);
+  assert.equal(estimate({...input,dailies:{...data.dailies,[month]:{[d2]:10}}}).forecastDelta,null);
+  assert.equal(model.forecastDelta.date,d1);
+  near(model.forecastDelta.previous,opening.forecast);
+  near(model.forecastDelta.change,model.forecast-opening.forecast);
+  near(sameDay(2000).forecastDelta.previous,opening.forecast);
+  for(const date of ['2026-10-03','2026-10-05',d3]){
+    // Holiday and weekend transactions after d2 affect only this cutoff.
+    const x=estimate({...input,date,dailies:{...data.dailies,[month]:{...data.dailies[month],'2026-10-03':-31}}});
+    assert.equal(x.forecastDelta.date,d2);
+    near(x.forecastDelta.previous,model.forecast);
+    near(x.forecastDelta.change,x.forecast-model.forecast);
+  }
+  for(const flags of [{allClosed:true},{months:[...data.months,'2026-11']}]){
+    const x=estimate({...input,...flags});
+    near(x.forecastDelta.previous,opening.forecast);
+    near(x.forecastDelta.change,x.effectiveCurrent-opening.forecast);
+  }
+  const noGoal=estimate({...input,mbo:0});
+  near(noGoal.forecastDelta.previous,estimate({...input,mbo:0,date:d1}).forecast);
+  assert.equal(unsupported.forecastDelta,null);
   const correction=estimate({...input,date:d3,dailies:{...data.dailies,[month]:{[d1]:40,[d2]:-80}}});
   assert.ok(correction.goal>=model.goal,'a return must not roll back the cumulative target');
   const returns=indexRows([],[
@@ -141,7 +162,7 @@ for (const month of ledger.months.slice(1,-1)) {
   if (!priorCloses.length) continue;
   const mbo=mean(priorCloses), configured=Number(source.mbo?.[month])*1e8;
   const dates=biz(month), days=ledger.dailies[month];
-  let lastProgress=0;
+  let lastProgress=0, previousReplay=null;
   for (const date of dates.slice(0,-1)) {
     const seen=Object.fromEntries(Object.entries(days).filter(([d])=>d<=date));
     if (!Object.keys(seen).length) continue;
@@ -151,6 +172,12 @@ for (const month of ledger.months.slice(1,-1)) {
       dailies:{...subset(ledger.dailies,past),[month]:seen}};
     const model=estimate(input);
     checkModel(model);
+    if(previousReplay){
+      assert.equal(model.forecastDelta.date,previousReplay.date);
+      near(model.forecastDelta.previous,previousReplay.forecast);
+      near(model.forecastDelta.change,model.forecast-previousReplay.forecast);
+    }
+    previousReplay=model;
     const {boundary,forecast}=model;
     assert.ok(!boundary.finalized && model.goalProgress>=lastProgress);
     lastProgress=model.goalProgress;

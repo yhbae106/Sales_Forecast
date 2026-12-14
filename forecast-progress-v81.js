@@ -84,7 +84,18 @@ function estimate(data){
  const recentAvg=recent.length?recent.reduce((s,h)=>s+totals[h],0)/recent.length:0;
  const currentDays=dailies[m]||{},current=cum(currentDays,date);
  const progressPath=[];
- let historySamples=[];
+ // Reuse the same calendar, history and calibration path. Today's closure
+ // flags and later month totals must not finalize the previous projection.
+ const previousDate=businessDates.filter(day=>day<date).at(-1);
+ const canCompare=previousDate&&Object.keys(currentDays).some(day=>day<=previousDate);
+ let historySamples=[],previous=null;
+ function project(actual,closed,past){
+  const histProgress=progressPath.at(-1).values;
+  const rawProgress=histProgress.length?histProgress.reduce((s,p)=>s+p,0)/histProgress.length:0;
+  return window.__sfBoundaryAdjust({current:actual,mbo,recentAvg,rawProgress,histProgress,
+   historySamples,progressPath,elapsedBiz:progressPath.length,totalBiz:businessDates.length,
+   allClosed:closed,pastMonth:past});
+ }
  for(let i=0;i<elapsedBiz;i++){
   historySamples=hist.map(h=>{
    const through=cut(h,i),close=totals[h],booked=cum(dailies[h],through);
@@ -92,20 +103,23 @@ function estimate(data){
   });
   progressPath.push({date:businessDates[i],elapsed:i+1,values:historySamples.map(s=>s.progress),
    previousActual:i?cum(currentDays,businessDates[i-1]):null});
+  if(canCompare&&businessDates[i]===previousDate){
+   const prior=project(cum(currentDays,previousDate),false,false);
+   if(prior.ruleApplied!=='observed-only'&&!prior.finalized)previous=prior.forecast;
+  }
  }
- const histProgress=progressPath.at(-1).values;
- const progress=histProgress.length?histProgress.reduce((s,p)=>s+p,0)/histProgress.length:0;
- const boundary=window.__sfBoundaryAdjust({current,mbo,recentAvg,rawProgress:progress,histProgress,
-  historySamples,progressPath,elapsedBiz,totalBiz:businessDates.length,allClosed,pastMonth:m<data.months.at(-1)});
- const {goal,paceRate,progressForGoal,forecast,ruleApplied,rawForecast}=boundary;
- return {month:m,date,mbo,businessDates,dailies:currentDays,progress,goalProgress:progressForGoal,
+ const boundary=project(current,allClosed,m<data.months.at(-1));
+ const {goal,paceRate,progressForGoal,forecast,ruleApplied,rawForecast,rawProgress:progress}=boundary;
+ const forecastDelta=Number.isFinite(previous)&&Number.isFinite(forecast)
+  ? {date:previousDate,previous,change:forecast-previous} : null;
+ return {month:m,date,mbo,businessDates,dailies:currentDays,progress,goalProgress:progressForGoal,forecastDelta,
   goal,paceRate,forecast,rawForecast,effectiveCurrent:current,allClosed,boundary,ruleApplied,historySamples,
   historyCuts:Object.fromEntries(historySamples.map(s=>[s.month,s.cut]))};
 }
 window.SFForecastProgress={estimate,indexRows,biz};
 
 function cardMap(){
- const keyed={forecast:'예상 마감',forecastRate:'예상 MBO 달성률',paceTarget:'기준일 목표 누계',paceRate:'기준일 달성률'};
+ const keyed={forecast:'예상 마감',paceTarget:'기준일 목표 누계',paceRate:'기준일 달성률'};
  const map={};document.querySelectorAll('#cards .card').forEach(card=>{
   const label=card.querySelector('.label')?.textContent?.trim();if(label)map[label]=card;
   const key=keyed[card.dataset?.kpiKey];if(key)map[key]=card;
@@ -136,7 +150,6 @@ function patch(){
   setCard(cm['기준일 부족액'],W(Math.max(0,goal-cur))+'억',cur<goal?'추가 필요':'기준 이상',cur>=goal?'good':'bad');
  }
  setCard(cm['예상 마감'],window.SFSalesPace.formatAmount(forecast,M)+'억',forecastSub,M>0&&forecast>=M?'good':'warn');
- if(M>0)setCard(cm['예상 MBO 달성률'],P(paceRate),final?'실제 누계 ÷ MBO':'예상 마감 ÷ MBO',forecast>=M?'good':'warn');
  window.__SF_PROGRESS_DETAIL={month:m,date:d,hist:samples.map(s=>s.month),
   vals:samples.map(s=>s.progress),samples,p:model.progress};
  window.__SF_FORECAST_V81={...model,salesLast,closedVendors};
