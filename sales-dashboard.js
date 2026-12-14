@@ -802,13 +802,49 @@ const $=s=>document.querySelector(s);
 function addStyle(){if($('#kpiLayoutV37Style'))return;const s=document.createElement('style');s.id='kpiLayoutV37Style';s.textContent=`#cards{grid-template-columns:repeat(4,1fr)}.kpi-flow-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px 16px;margin-top:-2px}.kpi-flow-row{background:#081827;border:1px solid #203a55;border-radius:11px;padding:12px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}.kpi-flow-title{font-size:12px;font-weight:800;color:#4fd1c5;min-width:120px}.kpi-flow-main{font-size:14px;color:#eef6ff;line-height:1.55}.kpi-flow-main strong{font-size:16px;color:#fff}.kpi-flow-gap{margin-left:auto;font-size:13px;color:#91a9c1}.kpi-flow-gap strong{color:#ffb454;font-size:15px}@media(max-width:900px){#cards{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi-flow-summary{grid-template-columns:1fr}.kpi-flow-gap{margin-left:0}}@media(max-width:650px){#cards{grid-template-columns:1fr}}`;document.head.appendChild(s)}
 function num(txt){const m=String(txt||'').replace(/,/g,'').match(/-?[\d.]+/);return m?Number(m[0]):null}
 const CARD_KEYS={'MBO 목표':'mbo','현재 누계':'current','현재 MBO 달성률':'mboRate','예상 마감':'forecast','예상 MBO 달성률':'forecastRate','기준일 목표 누계':'paceTarget','기준일 달성률':'paceRate','기준일 부족액':'paceBaseGap'};
-function cardMap(){const o={};document.querySelectorAll('#cards .card').forEach(c=>{const l=c.querySelector('.label')?.textContent?.trim(),k=c.dataset.kpiKey||CARD_KEYS[l];if(k)o[k]=c;if(l)o[l]=c});return o}
+function cardMap(){const o={};document.querySelectorAll('#cards .card').forEach(c=>{const l=c.querySelector('.label')?.textContent?.trim(),k=c.dataset.kpiKey||CARD_KEYS[l];if(k)o[k]=c;if(l)o[l]=c});
+ const gap=o.paceTarget?.querySelector('[data-kpi-key="paceGap"]');
+ if(gap)o.paceGap=gap;
+ return o;
+}
 function cloneCard(c,key,label,sub){if(!c)return null;const x=c.cloneNode(true);x.dataset.kpiKey=key;if(label)x.querySelector('.label').textContent=label;const description=x.querySelector('.sub')||x.querySelector('.sf-state-meta');if(sub!=null&&description)description.textContent=sub;return x}
 function makeGapCard(key,label,value,sub,good){const c=document.createElement('div');c.className='card';c.dataset.kpiKey=key;c.innerHTML=`<div class="label">${label}</div><div class="value ${good?'good':'bad'}">${value}</div><div class="sub">${sub}</div>`;return c}
+// Keep the original target nodes for forecast refreshes. The shortfall is a
+// separate metric inside the same grid cell, with its own editable label.
+function paceCard(source){
+ const card=document.createElement('div');
+ card.className='card';
+ card.dataset.kpiKey='paceTarget';
+ const pair=source.cloneNode(true);
+ pair.className='sf-pace-pair';
+ delete pair.dataset.kpiKey;
+ const gap=makeGapCard('paceGap','기준일 부족액','','',false);
+ gap.className='sf-pace-gap';
+ const short=document.createElement('span');
+ short.className='sf-pace-short';
+ gap.appendChild(short);
+ pair.appendChild(gap);
+ card.appendChild(pair);
+ return card;
+}
 let busy=false,queued=false,engineGapBasis=null;
 function text(el,value){if(!el)return false;const next=String(value);if(el.textContent===next)return false;el.textContent=next;return true}
 const formatGap=value=>value>0&&value<.05?'<0.05억':value.toFixed(1)+'억';
-function gapCard(card,value,sub){if(!card)return false;const v=card.querySelector('.value');let changed=text(v,value==null?'계산 대기':formatGap(value));changed=text(card.querySelector('.sub')||card.querySelector('.sf-state-meta'),sub)||changed;if(v){v.classList.remove('good','bad','warn','info');v.classList.add(value==null?'info':value===0?'good':'bad')}return changed}
+function gapCard(card,value,sub){if(!card)return false;const v=card.querySelector('.value');const pending=card.dataset.kpiKey==='paceGap'?'—':'계산 대기';let changed=text(v,value==null?pending:formatGap(value));changed=text(card.querySelector('.sub')||card.querySelector('.sf-state-meta'),sub)||changed;if(v){v.classList.remove('good','bad','warn','info');v.classList.add(value==null?'info':value===0?'good':'bad')}return changed}
+function updatePaceCard(m,amount,description){
+ const gap=m.paceGap;
+ let changed=gapCard(gap,amount,description);
+ const compact=gap.querySelector('.sf-pace-short');
+ changed=text(compact,amount===0?'부족 없음':'부족')||changed;
+ const state=amount==null?'pending':amount===0?'met':'short';
+ if(gap.dataset.state!==state)gap.dataset.state=state;
+ if(amount==null){
+   changed=text(m.paceTarget.querySelector('.value'),'—')||changed;
+ }
+ const note=m.paceTarget.querySelector('.sub')||m.paceTarget.querySelector('.sf-state-meta');
+ if(note&&m.paceTarget.title!==note.textContent)m.paceTarget.title=note.textContent;
+ return changed;
+}
 function measures(m){
  const value=window.__SF_FORECAST_V81;
  const ready=value?.month===$('#month')?.value&&Number.isFinite(value?.mbo);
@@ -855,8 +891,7 @@ function apply(){
     cloneCard(m.current, 'current'), cloneCard(m.forecast, 'forecast'), cloneCard(m.paceRate, 'paceRate'),
     makeGapCard('mboGap', 'MBO 부족액', mboGap==null?'계산 대기':formatGap(mboGap), mboSub, mboGap===0),
     cloneCard(m.mbo, 'mbo'), cloneCard(m.mboRate, 'mboRate'), cloneCard(m.forecastRate, 'forecastRate'),
-    cloneCard(m.paceTarget, 'paceTarget'),
-    makeGapCard('paceGap', '기준일 부족액', paceGap==null?'계산 대기':formatGap(paceGap), paceSub, paceGap===0),
+    paceCard(m.paceTarget),
    ];
    cards.replaceChildren(...order);m=cardMap();decorate(m);changed=true;
   }
@@ -874,7 +909,7 @@ function apply(){
    if(mbo>0)changed=text(sub(m.forecast),delta===0?'월 목표 일치':'목표 대비 '+deltaLabel+(delta>0?' 초과':' 부족'))||changed;
    if(model.boundary?.finalized&&!window.__SF_UI_TEXT?.['kpi.forecast'])changed=text(m.forecast.querySelector('.label'),'마감 실적')||changed;
   }
-  changed=gapCard(m.mboGap,mboGap,mboSub)||changed;changed=gapCard(m.paceGap,paceGap,paceSub)||changed;
+  changed=gapCard(m.mboGap,mboGap,mboSub)||changed;changed=updatePaceCard(m,paceGap,paceSub)||changed;
   const pace = m.paceRate;
   // Keep the engine's full-precision percentage and its original threshold classification.
   const rate = pace?.querySelector('.value');
@@ -1454,7 +1489,7 @@ function productGap(g,targetEok,index){const cur=month(),hist=[...index.keys()].
 function vendorNameFromRow(r){const c0=String(r.cells?.[0]?.innerText||'').trim(),c1=String(r.cells?.[1]?.innerText||'').trim();if(c0==='백제약품 전체 합계')return'백제약품 전체 합계';if(c0==='권역 외 업체')return'권역 외 업체';if(c0==='총합계')return'총합계';return c1}
 function vendorAOA(t){const base=tableAOA(t),z=state(),gmbo=(z.gmbo||z.groupMbo||{})[month()]||{},groups=Object.entries(gmbo).filter(([,v])=>v!==''&&v!=null&&Number.isFinite(Number(v))&&Number(v)>=0);if(!groups.length)return base;const index=exportIndex(),gaps=Object.fromEntries(groups.map(([g,v])=>[g,productGap(g,Number(v),index)]));const out=[...base.map(r=>[...r])];groups.forEach(([g])=>out[0].push(`${g} 추가 필요액`));[...t.tBodies].flatMap(b=>[...b.rows]).forEach((r,i)=>{const name=vendorNameFromRow(r),row=out[i+1];if(!row)return;groups.forEach(([g])=>row.push(Number(gaps[g]?.[name]||0)/1e8))});return out}
 function cloneWithValues(node){const c=node.cloneNode(true),src=node.querySelectorAll('input,select,textarea'),dst=c.querySelectorAll('input,select,textarea');src.forEach((el,i)=>{const d=dst[i];if(!d)return;if(el.tagName==='SELECT'){[...d.options].forEach(o=>o.selected=false);if(d.options[el.selectedIndex])d.options[el.selectedIndex].selected=true}else if(el.type==='checkbox'||el.type==='radio'){if(el.checked)d.setAttribute('checked','checked');else d.removeAttribute('checked')}else d.setAttribute('value',el.value||'')});return c}
-function printSummary(){const top=document.querySelector('.top'),control=document.querySelector('section.panel .controls')?.closest('section.panel'),cards=document.querySelector('#cards'),help=document.querySelector('.help')?.closest('section.panel');if(!top||!control||!cards){alert('인쇄할 요약 영역을 찾지 못했습니다.');return}const wrap=document.createElement('div');[top,control,cards,help].filter(Boolean).forEach(n=>wrap.appendChild(cloneWithValues(n)));wrap.querySelectorAll('.top-actions,.export-btn,.upload input[type=file],.master-bar,#sfDataProof').forEach(n=>n.remove());const settings=wrap.querySelector('#sfSettings');if(settings){settings.open=true;settings.querySelector('summary')?.remove()}const css=`@page{size:A4 landscape;margin:10mm}*{box-sizing:border-box}body{margin:0;font-family:Arial,'Noto Sans KR',sans-serif;color:#111;background:#fff}.print-wrap{width:100%}.top{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px}.eyebrow{font-size:11px;font-weight:800;letter-spacing:.12em;color:#246b7a}h1{margin:4px 0 4px;font-size:24px}.muted,.status{color:#555;font-size:11px}.panel,.card{border:1px solid #cfd8df;border-radius:10px;background:#fff}.panel{padding:12px;margin-bottom:10px}.controls{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}.controls label{font-size:10px;font-weight:700;color:#444}.controls input,.controls select{width:100%;margin-top:4px;padding:7px;border:1px solid #bbb;border-radius:6px;background:#fff;color:#111}.upload{display:none!important}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px}.card{padding:12px;min-height:86px}.label{font-size:10px;color:#666}.value{font-size:22px;font-weight:800;margin-top:6px}.sub{font-size:9px;color:#666;margin-top:4px}.good,.warn,.bad,.info{color:#111}.help{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.help div{border:1px solid #d9e1e7;border-radius:8px;padding:9px}.help b{display:block;font-size:10px;margin-bottom:4px}.help span{font-size:9px;line-height:1.35;color:#444}.pill{border:1px solid #bbb;border-radius:999px;padding:4px 8px;font-size:10px}.print-title{font-size:10px;color:#666;margin:0 0 8px}@media print{button{display:none!important}}`;const w=window.open('','_blank','width=1280,height=900');if(!w){alert('팝업이 차단되어 인쇄창을 열 수 없습니다. 브라우저에서 팝업을 허용해 주세요.');return}w.document.open();w.document.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>Sales Forecast 요약 인쇄</title><style>${css}</style></head><body><div class="print-wrap"><div class="print-title">SCM SALES Forecast CONTROL TOWER · ${month()}</div>${wrap.innerHTML}</div><script>window.onload=()=>{setTimeout(()=>window.print(),150)};<\/script></body></html>`);w.document.close()}
+function printSummary(){const top=document.querySelector('.top'),control=document.querySelector('section.panel .controls')?.closest('section.panel'),cards=document.querySelector('#cards'),help=document.querySelector('.help')?.closest('section.panel');if(!top||!control||!cards){alert('인쇄할 요약 영역을 찾지 못했습니다.');return}const wrap=document.createElement('div');[top,control,cards,help].filter(Boolean).forEach(n=>wrap.appendChild(cloneWithValues(n)));wrap.querySelectorAll('.top-actions,.export-btn,.upload input[type=file],.master-bar,#sfDataProof').forEach(n=>n.remove());const settings=wrap.querySelector('#sfSettings');if(settings){settings.open=true;settings.querySelector('summary')?.remove()}const css=`@page{size:A4 landscape;margin:10mm}*{box-sizing:border-box}body{margin:0;font-family:Arial,'Noto Sans KR',sans-serif;color:#111;background:#fff}.print-wrap{width:100%}.top{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px}.eyebrow{font-size:11px;font-weight:800;letter-spacing:.12em;color:#246b7a}h1{margin:4px 0 4px;font-size:24px}.muted,.status{color:#555;font-size:11px}.panel,.card{border:1px solid #cfd8df;border-radius:10px;background:#fff}.panel{padding:12px;margin-bottom:10px}.controls{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}.controls label{font-size:10px;font-weight:700;color:#444}.controls input,.controls select{width:100%;margin-top:4px;padding:7px;border:1px solid #bbb;border-radius:6px;background:#fff;color:#111}.upload{display:none!important}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px}.card{padding:12px;min-height:86px}.label{font-size:10px;color:#666}.value{font-size:22px;font-weight:800;margin-top:6px}.sub{font-size:9px;color:#666;margin-top:4px}.good,.warn,.bad,.info{color:#111}.sf-mini,.sf-pace-short,.sf-pace-gap .sub{display:none}.sf-pace-pair{display:grid;grid-template-columns:1fr 1fr}.sf-pace-gap{grid-row:1/3;grid-column:2;border-left:1px solid #cfd8df;padding-left:10px}.sf-pace-pair>.sub{grid-column:1/-1}.help{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.help div{border:1px solid #d9e1e7;border-radius:8px;padding:9px}.help b{display:block;font-size:10px;margin-bottom:4px}.help span{font-size:9px;line-height:1.35;color:#444}.pill{border:1px solid #bbb;border-radius:999px;padding:4px 8px;font-size:10px}.print-title{font-size:10px;color:#666;margin:0 0 8px}@media print{button{display:none!important}}`;const w=window.open('','_blank','width=1280,height=900');if(!w){alert('팝업이 차단되어 인쇄창을 열 수 없습니다. 브라우저에서 팝업을 허용해 주세요.');return}w.document.open();w.document.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>Sales Forecast 요약 인쇄</title><style>${css}</style></head><body><div class="print-wrap"><div class="print-title">SCM SALES Forecast CONTROL TOWER · ${month()}</div>${wrap.innerHTML}</div><script>window.onload=()=>{setTimeout(()=>window.print(),150)};<\/script></body></html>`);w.document.close()}
 const sections=[['groupTargetTable','제품군_MBO_업체별_필요매출'],['vendorTable','권역_업체현황'],['groupTable','제품군현황'],['dailyTable','일자별_기준누계'],['v51CompareTable','SKU_업체별_월별매출'],['compareTable','품목별_상세분석']];
 function install(){
  style();$$('.card-export').forEach(x=>x.remove());
@@ -1872,7 +1907,7 @@ const FIELDS=[
   {group:'KPI 카드',key:'kpi.mboRate',label:'현재 MBO 달성률 카드',def:'현재 MBO 달성률',get:()=>$('#cards .card[data-kpi-key="mboRate"] .label')},
   {group:'KPI 카드',key:'kpi.mboGap',label:'MBO Gap 카드',def:'MBO 부족액',get:()=>$('#cards .card[data-kpi-key="mboGap"] .label')},
   {group:'KPI 카드',key:'kpi.paceTarget',label:'기준일 목표 누계 카드',def:'기준일 목표 누계',get:()=>$('#cards .card[data-kpi-key="paceTarget"] .label')},
-  {group:'KPI 카드',key:'kpi.paceGap',label:'기준일 Gap 카드',def:'기준일 부족액',get:()=>$('#cards .card[data-kpi-key="paceGap"] .label')},
+  {group:'KPI 카드',key:'kpi.paceGap',label:'기준일 Gap 카드',def:'기준일 부족액',get:()=>$('#cards [data-kpi-key="paceGap"] .label')},
   {group:'KPI 카드',key:'kpi.forecast',label:'예상 마감 카드',def:'예상 마감',get:()=>$('#cards .card[data-kpi-key="forecast"] .label')},
   {group:'KPI 카드',key:'kpi.forecastRate',label:'예상 MBO 달성률 카드',def:'예상 MBO 달성률',get:()=>$('#cards .card[data-kpi-key="forecastRate"] .label')},
   {group:'KPI 흐름',key:'flow.mbo',label:'MBO 흐름 제목',def:'MBO 기준',get:()=>$('#kpiFlowSummary .kpi-flow-row:nth-child(1) .kpi-flow-title')},

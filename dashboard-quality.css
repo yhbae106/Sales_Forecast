@@ -146,7 +146,6 @@ main.wrap #sfControls{padding:10px 16px!important;gap:5px 20px;margin-bottom:10p
 #cards.cards .card[data-kpi-key=mboGap] .value.bad{color:#f7cb8b!important}
 #cards.cards .card:nth-child(n+5){min-height:84px!important}
 #cards.cards .card:nth-child(n+5) .value{font-size:22px!important}
-#cards.cards[data-expanded=true] .card:last-child{grid-column:span 2}
 #cards.cards .card .sf-mini{position:absolute;right:15px;top:13px;width:21px;height:21px;opacity:.88;color:#bdcfe4}
 #cards .card[data-kpi-key=current] .sf-mini{color:#63d7bf}
 #cards .card[data-kpi-key=forecast] .sf-mini{color:#8ccbff}
@@ -322,8 +321,26 @@ main.wrap .sf-section-nav .sf-nav-short{display:none}
 #sfSkuPage{font-size:13px;color:#cbdaed;padding:0 4px}
 #sfSectionNav button .sf-nav-long{white-space:nowrap}
 #sfSectionNav button{min-width:0}
-#cards.cards[data-expanded=true] .card:nth-child(8){grid-column:auto}
-@media(min-width:901px){#cards.cards[data-expanded=true] .card:nth-child(8){grid-column:span 2}#cards.cards[data-expanded=true] .card:last-child{grid-column:1/-1}}
+/* The fourth detail card contains two metrics. Its available width, not the
+   viewport, determines whether both labels can fit on a single line. */
+#cards .card[data-kpi-key=paceTarget]{container:sf-pace / inline-size}
+#cards .sf-pace-pair>.value{color:#69adff!important}
+#cards .sf-pace-pair>:is(.sub,.sf-state-meta),
+#cards .sf-pace-gap>:is(.label,.sub,.sf-state-meta){display:none}
+#cards .sf-pace-gap{display:flex;align-items:baseline;gap:4px;margin-top:6px;font-size:13px;line-height:1.35;font-weight:650}
+#cards .sf-pace-gap[data-state=short]{color:#ff8d9b}
+#cards .sf-pace-gap[data-state=met]{color:#75e2b4}
+#cards .sf-pace-gap[data-state=pending]{color:#bdcddd}
+#cards.cards .sf-pace-pair .sf-pace-gap>.value{margin:0;font-size:inherit!important;color:inherit!important}
+#cards .sf-pace-gap[data-state=met]>.value{display:none}
+@container sf-pace (min-width:222px){
+  #cards .sf-pace-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  #cards .sf-pace-pair>:is(.sub,.sf-state-meta){display:block;grid-column:1/-1}
+  #cards .sf-pace-gap{display:block;grid-column:2;grid-row:1/3;margin-top:0;border-left:1px solid #39526e;padding-left:clamp(10px,5cqi,20px)}
+  #cards .sf-pace-gap>.label{display:block}
+  #cards .sf-pace-gap .sf-pace-short{display:none}
+  #cards.cards .sf-pace-pair .sf-pace-gap>.value{display:block;margin-top:8px;font-size:22px!important}
+}
 @media(max-width:650px){
   #sfSectionNav button .sf-nav-long{display:none}
   #sfSectionNav button .sf-nav-short{display:inline}
