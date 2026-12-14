@@ -3,13 +3,49 @@ const $=s=>document.querySelector(s);
 function addStyle(){if($('#kpiLayoutV37Style'))return;const s=document.createElement('style');s.id='kpiLayoutV37Style';s.textContent=`#cards{grid-template-columns:repeat(4,1fr)}.kpi-flow-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px 16px;margin-top:-2px}.kpi-flow-row{background:#081827;border:1px solid #203a55;border-radius:11px;padding:12px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}.kpi-flow-title{font-size:12px;font-weight:800;color:#4fd1c5;min-width:120px}.kpi-flow-main{font-size:14px;color:#eef6ff;line-height:1.55}.kpi-flow-main strong{font-size:16px;color:#fff}.kpi-flow-gap{margin-left:auto;font-size:13px;color:#91a9c1}.kpi-flow-gap strong{color:#ffb454;font-size:15px}@media(max-width:900px){#cards{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi-flow-summary{grid-template-columns:1fr}.kpi-flow-gap{margin-left:0}}@media(max-width:650px){#cards{grid-template-columns:1fr}}`;document.head.appendChild(s)}
 function num(txt){const m=String(txt||'').replace(/,/g,'').match(/-?[\d.]+/);return m?Number(m[0]):null}
 const CARD_KEYS={'MBO 목표':'mbo','현재 누계':'current','현재 MBO 달성률':'mboRate','예상 마감':'forecast','예상 MBO 달성률':'forecastRate','기준일 목표 누계':'paceTarget','기준일 달성률':'paceRate','기준일 부족액':'paceBaseGap'};
-function cardMap(){const o={};document.querySelectorAll('#cards .card').forEach(c=>{const l=c.querySelector('.label')?.textContent?.trim(),k=c.dataset.kpiKey||CARD_KEYS[l];if(k)o[k]=c;if(l)o[l]=c});return o}
+function cardMap(){const o={};document.querySelectorAll('#cards .card').forEach(c=>{const l=c.querySelector('.label')?.textContent?.trim(),k=c.dataset.kpiKey||CARD_KEYS[l];if(k)o[k]=c;if(l)o[l]=c});
+ const gap=o.paceTarget?.querySelector('[data-kpi-key="paceGap"]');
+ if(gap)o.paceGap=gap;
+ return o;
+}
 function cloneCard(c,key,label,sub){if(!c)return null;const x=c.cloneNode(true);x.dataset.kpiKey=key;if(label)x.querySelector('.label').textContent=label;const description=x.querySelector('.sub')||x.querySelector('.sf-state-meta');if(sub!=null&&description)description.textContent=sub;return x}
 function makeGapCard(key,label,value,sub,good){const c=document.createElement('div');c.className='card';c.dataset.kpiKey=key;c.innerHTML=`<div class="label">${label}</div><div class="value ${good?'good':'bad'}">${value}</div><div class="sub">${sub}</div>`;return c}
+// Keep the original target nodes for forecast refreshes. The shortfall is a
+// separate metric inside the same grid cell, with its own editable label.
+function paceCard(source){
+ const card=document.createElement('div');
+ card.className='card';
+ card.dataset.kpiKey='paceTarget';
+ const pair=source.cloneNode(true);
+ pair.className='sf-pace-pair';
+ delete pair.dataset.kpiKey;
+ const gap=makeGapCard('paceGap','기준일 부족액','','',false);
+ gap.className='sf-pace-gap';
+ const short=document.createElement('span');
+ short.className='sf-pace-short';
+ gap.appendChild(short);
+ pair.appendChild(gap);
+ card.appendChild(pair);
+ return card;
+}
 let busy=false,queued=false,engineGapBasis=null;
 function text(el,value){if(!el)return false;const next=String(value);if(el.textContent===next)return false;el.textContent=next;return true}
 const formatGap=value=>value>0&&value<.05?'<0.05억':value.toFixed(1)+'억';
-function gapCard(card,value,sub){if(!card)return false;const v=card.querySelector('.value');let changed=text(v,value==null?'계산 대기':formatGap(value));changed=text(card.querySelector('.sub')||card.querySelector('.sf-state-meta'),sub)||changed;if(v){v.classList.remove('good','bad','warn','info');v.classList.add(value==null?'info':value===0?'good':'bad')}return changed}
+function gapCard(card,value,sub){if(!card)return false;const v=card.querySelector('.value');const pending=card.dataset.kpiKey==='paceGap'?'—':'계산 대기';let changed=text(v,value==null?pending:formatGap(value));changed=text(card.querySelector('.sub')||card.querySelector('.sf-state-meta'),sub)||changed;if(v){v.classList.remove('good','bad','warn','info');v.classList.add(value==null?'info':value===0?'good':'bad')}return changed}
+function updatePaceCard(m,amount,description){
+ const gap=m.paceGap;
+ let changed=gapCard(gap,amount,description);
+ const compact=gap.querySelector('.sf-pace-short');
+ changed=text(compact,amount===0?'부족 없음':'부족')||changed;
+ const state=amount==null?'pending':amount===0?'met':'short';
+ if(gap.dataset.state!==state)gap.dataset.state=state;
+ if(amount==null){
+   changed=text(m.paceTarget.querySelector('.value'),'—')||changed;
+ }
+ const note=m.paceTarget.querySelector('.sub')||m.paceTarget.querySelector('.sf-state-meta');
+ if(note&&m.paceTarget.title!==note.textContent)m.paceTarget.title=note.textContent;
+ return changed;
+}
 function measures(m){
  const value=window.__SF_FORECAST_V81;
  const ready=value?.month===$('#month')?.value&&Number.isFinite(value?.mbo);
@@ -56,8 +92,7 @@ function apply(){
     cloneCard(m.current, 'current'), cloneCard(m.forecast, 'forecast'), cloneCard(m.paceRate, 'paceRate'),
     makeGapCard('mboGap', 'MBO 부족액', mboGap==null?'계산 대기':formatGap(mboGap), mboSub, mboGap===0),
     cloneCard(m.mbo, 'mbo'), cloneCard(m.mboRate, 'mboRate'), cloneCard(m.forecastRate, 'forecastRate'),
-    cloneCard(m.paceTarget, 'paceTarget'),
-    makeGapCard('paceGap', '기준일 부족액', paceGap==null?'계산 대기':formatGap(paceGap), paceSub, paceGap===0),
+    paceCard(m.paceTarget),
    ];
    cards.replaceChildren(...order);m=cardMap();decorate(m);changed=true;
   }
@@ -75,7 +110,7 @@ function apply(){
    if(mbo>0)changed=text(sub(m.forecast),delta===0?'월 목표 일치':'목표 대비 '+deltaLabel+(delta>0?' 초과':' 부족'))||changed;
    if(model.boundary?.finalized&&!window.__SF_UI_TEXT?.['kpi.forecast'])changed=text(m.forecast.querySelector('.label'),'마감 실적')||changed;
   }
-  changed=gapCard(m.mboGap,mboGap,mboSub)||changed;changed=gapCard(m.paceGap,paceGap,paceSub)||changed;
+  changed=gapCard(m.mboGap,mboGap,mboSub)||changed;changed=updatePaceCard(m,paceGap,paceSub)||changed;
   const pace = m.paceRate;
   // Keep the engine's full-precision percentage and its original threshold classification.
   const rate = pace?.querySelector('.value');

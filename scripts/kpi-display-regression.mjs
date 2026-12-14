@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const source=fs.readFileSync(new URL('../kpi-layout-v37.js',import.meta.url),'utf8');
-const keys=['current','forecast','paceRate','mboGap','mbo','mboRate','forecastRate','paceTarget','paceGap'];
+const keys=['current','forecast','paceRate','mboGap','mbo','mboRate','forecastRate','paceTarget'];
 const labels=['MBO 목표','현재 누계','현재 MBO 달성률','예상 마감','예상 MBO 달성률','기준일 목표 누계','기준일 달성률','기준일 부족액'];
 function fixture(initial={}){
   const elements=new Map(),timers=[],events=[],observers=[];
@@ -13,7 +13,16 @@ function fixture(initial={}){
     constructor(tag='div'){this.tagName=tag;this.dataset={};this.style={};this.children=[];this.fields={};this._text='';this._html='';const classes=new Set();this.classList={add:(...v)=>v.forEach(x=>classes.add(x)),remove:(...v)=>v.forEach(x=>classes.delete(x)),contains:v=>classes.has(v)};}
     set textContent(v){this._text=String(v);changed();}get textContent(){return this._text;}
     set innerHTML(v){this._html=String(v);if(this.className==='card')for(const [selector,className]of [['.label','label'],['.value','value'],['.sub','sub']]){const match=this._html.match(new RegExp('<div class="'+className+'[^\"]*">(.*?)</div>'));const node=new Node();node._text=match?.[1]||'';this.fields[selector]=node;}changed();}get innerHTML(){return this._html;}
-    querySelector(selector){return this.fields[selector]||null;}
+    querySelector(selector){
+      if(this.fields[selector])return this.fields[selector];
+      for(const child of this.children){
+        if((child.className && selector==='.'+child.className) ||
+           (child.dataset.kpiKey && selector==='[data-kpi-key="'+child.dataset.kpiKey+'"]'))return child;
+        const nested=child.querySelector(selector);
+        if(nested)return nested;
+      }
+      return null;
+    }
     appendChild(node){this.children.push(node);if(node.id)elements.set('#'+node.id,node);return node;}
     cloneNode(){const node=new Node(this.tagName);node.dataset={...this.dataset};node.className=this.className;for(const[selector,value]of Object.entries(this.fields)){const copy=new Node();copy._text=value.textContent;node.fields[selector]=copy;}return node;}
     replaceChildren(...nodes){this.children=nodes;replacements++;changed();}
@@ -31,7 +40,7 @@ function fixture(initial={}){
   const context=vm.createContext({window,document,MutationObserver:class{constructor(fn){this.fn=fn;}observe(){observers.push(this.fn);}},setTimeout:fn=>{timers.push(fn);return timers.length;},Event:class{constructor(type){this.type=type;}}});
   vm.runInContext(fs.readFileSync(new URL('../sales-pace.js',import.meta.url),'utf8'),context);
   vm.runInContext(source,context,{filename:'kpi-layout-v37.js'});flush();
-  const card=key=>cards.children.find(c=>c.dataset.kpiKey===key);
+  const card=key=>cards.querySelector('[data-kpi-key="'+key+'"]');
   return{cards,month,window,flush,fresh,card,value:key=>card(key)?.querySelector('.value')?.textContent,summary:()=>elements.get('#kpiFlowSummary'),notifications:()=>notifications,replacements:()=>replacements,mutate:changed};
 }
 let passed=0;
@@ -42,6 +51,26 @@ test('restored layout keeps engine actual and forecast values with the four over
   assert.equal(f.value('current'),'187.7억');assert.equal(f.value('forecast'),'270.0억');assert.equal(f.value('forecastRate'),'103.8%');
   assert.equal(f.value('mboGap'),'72.3억');assert.equal(f.value('paceGap'),'0.0억');assert.equal(f.card('paceTarget').querySelector('.sub').textContent,'engine explanation');
   assert.equal(f.replacements(),1);assert.equal(f.notifications(),1);
+});
+
+test('one detail cell beside forecast attainment keeps both values and refreshes its mobile status',()=>{
+  const f=fixture({values:['300.0억','129.3억','43.1%','266.2억','88.7%','145.6억','88.7%','16.4억']});
+  const target=f.card('paceTarget'),gap=f.card('paceGap');
+  assert.equal(f.cards.children.length,8);
+  assert.equal(f.cards.children[6],f.card('forecastRate'));
+  assert.equal(f.cards.children[7],target);
+  assert.equal(target.querySelector('.sf-pace-gap'),gap);
+  assert.equal(f.value('paceTarget'),'145.6억');
+  assert.equal(f.value('paceGap'),'16.4억');
+  assert.equal(gap.dataset.state,'short');
+  gap.querySelector('.label').textContent='기준 부족';
+  f.card('current').querySelector('.value').textContent='150.0억';f.flush();
+  assert.equal(f.card('paceGap'),gap);
+  assert.equal(gap.querySelector('.label').textContent,'기준 부족');
+  assert.equal(gap.dataset.state,'met');
+  assert.equal(f.value('paceGap'),'0.0억');
+  assert.equal(gap.querySelector('.sf-pace-short').textContent,'부족 없음');
+  assert.equal(f.replacements(),1);
 });
 
 test('the original engine Gap survives display rounding and repeated layout updates',()=>{
@@ -84,7 +113,8 @@ test('Gap explanations continue updating after the visual layer restyles the sub
 
 test('unknown targets remain pending instead of claiming that the goal is met',()=>{
   const f=fixture({values:['입력 필요','31.0억','계산 대기','계산 대기','계산 대기','계산 대기','계산 대기','계산 대기']});
-  assert.equal(f.value('mboGap'),'계산 대기');assert.equal(f.value('paceGap'),'계산 대기');
+  assert.equal(f.value('mboGap'),'계산 대기');assert.equal(f.value('paceGap'),'—');
+  assert.equal(f.value('paceTarget'),'—');assert.equal(f.card('paceGap').dataset.state,'pending');
   assert.doesNotMatch(f.card('mboGap').querySelector('.sub').textContent,/이상 달성/);assert.doesNotMatch(f.card('paceGap').querySelector('.sub').textContent,/이상 확보/);
 });
 test('unrounded values retain a positive gap even if displayed amounts coincide',()=>{

@@ -8,7 +8,7 @@ const FIELDS=[
   {group:'KPI 카드',key:'kpi.mboRate',label:'현재 MBO 달성률 카드',def:'현재 MBO 달성률',get:()=>$('#cards .card[data-kpi-key="mboRate"] .label')},
   {group:'KPI 카드',key:'kpi.mboGap',label:'MBO Gap 카드',def:'MBO 부족액',get:()=>$('#cards .card[data-kpi-key="mboGap"] .label')},
   {group:'KPI 카드',key:'kpi.paceTarget',label:'기준일 목표 누계 카드',def:'기준일 목표 누계',get:()=>$('#cards .card[data-kpi-key="paceTarget"] .label')},
-  {group:'KPI 카드',key:'kpi.paceGap',label:'기준일 Gap 카드',def:'기준일 부족액',get:()=>$('#cards .card[data-kpi-key="paceGap"] .label')},
+  {group:'KPI 카드',key:'kpi.paceGap',label:'기준일 Gap 카드',def:'기준일 부족액',get:()=>$('#cards [data-kpi-key="paceGap"] .label')},
   {group:'KPI 카드',key:'kpi.forecast',label:'예상 마감 카드',def:'예상 마감',get:()=>$('#cards .card[data-kpi-key="forecast"] .label')},
   {group:'KPI 카드',key:'kpi.forecastRate',label:'예상 MBO 달성률 카드',def:'예상 MBO 달성률',get:()=>$('#cards .card[data-kpi-key="forecastRate"] .label')},
   {group:'KPI 흐름',key:'flow.mbo',label:'MBO 흐름 제목',def:'MBO 기준',get:()=>$('#kpiFlowSummary .kpi-flow-row:nth-child(1) .kpi-flow-title')},
