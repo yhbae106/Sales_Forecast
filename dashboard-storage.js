@@ -31,7 +31,13 @@ function createDashboardStorage(getStorage) {
       return stored;
     },
     setItem(key, value) {
-      getStorage().setItem(key, value);
+      const storage=getStorage();
+      // Skip repeated large writes only when the persistent copy matches byte for byte.
+      let unchanged=false;
+      if(key==='sales_forecast_v16'&&typeof value==='string'){
+        try{unchanged=storage.getItem(key)===value;}catch{}
+      }
+      if(!unchanged)storage.setItem(key,value);
       invalidate(key);
       tabValues.delete(key);
     },
