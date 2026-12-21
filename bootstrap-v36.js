@@ -7,7 +7,7 @@ const setBrand=()=>{const e=$('.eyebrow'),h=$('.top h1');if(e)e.textContent='SCM
 const load=src=>window.__sfLoadScript(src);
 function loadSeed() {
   if (window.SEED_DATA?.dailyRecords?.length) return Promise.resolve();
-  return load('data.js?v=124').then(() => {
+  return load('data.js?v=125').then(() => {
     if (!window.SEED_DATA?.dailyRecords?.length) throw new Error('기준 매출 자료를 확인할 수 없습니다.');
   });
 }
@@ -43,8 +43,11 @@ async function readSharedApi(){
 function lastDate(shared){return reliability.lastDataDate(shared)}
 function displayDate(shared,dataLast){const month=String(dataLast||'').slice(0,7),hasSource=!!(shared?.sourceFiles||[]).some(s=>(s.month||String(s.lastDate||s.date||'').slice(0,7))===month);window.__SF_DATE_BASIS=hasSource?'upload':'sales';return hasSource?reliability.sourceAsOfDate(shared,month,dataLast):(dataLast||'')}
 function readLocal(){try{return JSON.parse(localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}')}catch(e){return{}}}
-async function hydrate(){
+async function hydrate(seedReady){
+  // Download both sources concurrently. Build the audit summary only when
+  // it can reuse the same combined index as the forecast and detail tables.
   const shared=await readSharedApi();
+  await seedReady;
   if(controller.signal.aborted||generation!==window.__sfBootstrapGeneration){const error=new Error('이전 자료 확인을 취소했습니다.');error.name='AbortError';throw error}
   const up=shared.uploads;window.__SF_SHARED_UPLOADS=up;window.__sfSharedMeta=shared;window.__SF_UI_TEXT=shared.uiText&&typeof shared.uiText==='object'?shared.uiText:{};window.__SF_DASHBOARD_THEME='default';document.documentElement.dataset.sfTheme='default';window.__SF_LAST_UPLOAD_DIFF=shared.lastUploadDiff||null;window.__sfReadShared=window.__sfReadShared||readSharedApi;
   const local = shared.mbo != null && shared.gmbo != null && shared.sched != null ? {} : readLocal();
@@ -73,11 +76,12 @@ function useCached(error){
 }
 (async()=>{
   setBrand();
-  const shared = hydrate().catch(error => {
+  const seedReady = loadSeed();
+  const shared = hydrate(seedReady).catch(error => {
     if (error.name === 'AbortError') throw error;
     useCached(error);
   });
-  try { await Promise.all([shared, loadSeed()]); }
+  try { await Promise.all([shared, seedReady]); }
   catch (error) { if (error.name === 'AbortError') return; throw error; }
   if (controller.signal.aborted || generation !== window.__sfBootstrapGeneration) return;
   const restoreStore=installMemoryStore();
