@@ -4,13 +4,22 @@
   // Allocate only the unbooked part of the published monthly forecast. Closed
   // vendors and finalized months keep their signed sales, including returns.
   function build(index, model) {
-    const cells = new Map(), cuts = model.historyCuts || {};
+    const cells = new Map(), ordered = [], cuts = model.historyCuts || {};
     const closed = new Set(model.closedVendors || []);
     const history = Object.entries(cuts);
     function cell(row) {
-      const key = JSON.stringify([row.g, row.m, row.v]);
-      if (!cells.has(key)) cells.set(key, {g:row.g, m:row.m, v:row.v, now:0, afterCut:0, hasHistory:false});
-      return cells.get(key);
+      // Keep first-seen order for proportional rounding, without serializing every row.
+      let products=cells.get(row.g);
+      if (!products) cells.set(row.g,products=new Map());
+      let vendors=products.get(row.m);
+      if (!vendors) products.set(row.m,vendors=new Map());
+      let item=vendors.get(row.v);
+      if (!item) {
+        item={g:row.g, m:row.m, v:row.v, now:0, afterCut:0, hasHistory:false};
+        vendors.set(row.v,item);
+        ordered.push(item);
+      }
+      return item;
     }
     for (const row of index.byMonth.get(model.month) || []) cell(row).now += row.a;
     const finalized = model.boundary.finalized;
@@ -23,7 +32,7 @@
         }
       }
     }
-    const rows = [...cells.values()], actual = rows.reduce((sum, row) => sum + row.now, 0);
+    const rows = ordered, actual = rows.reduce((sum, row) => sum + row.now, 0);
     if (Math.abs(actual - model.effectiveCurrent) >= .5) return null;
     const remainder = finalized ? 0 : Math.round(model.forecast) - actual;
     const progress = model.goalProgress;

@@ -10,6 +10,7 @@ function choices() {
  let up=state.up||state.uploadRows||state.uploads;
  if(!up?.length)up=window.__SF_SHARED_UPLOADS||null;
  if(optionsIndex?.seed===seed&&optionsIndex.up===up)return optionsIndex;
+ if(window.sfSalesIndex&&up)return optionsIndex={seed,up,groups:window.sfSalesIndex(seed,up).choices};
  const groups=new Map(),replaced=new Set((up||[]).map(r=>r.d||r.date));
  function add(r){
   const m=(r.d||r.date||'').slice(0,7),g=r.g||r.productGroup||'미분류',v=r.v||r.vendor;

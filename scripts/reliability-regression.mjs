@@ -409,4 +409,31 @@ await test('radar and top forecast use the same date, pace target and unrounded 
   assert.equal(radar.forecastRate,top.paceRate);assert.equal(radar.forecast,top.forecast);
   assert.equal(radar.boundary.historicalSampleCount,top.boundary.historicalSampleCount);
 });
+
+await test('verified startup copy is visible immediately and deferred writes respect page exit, edits and other tabs',async()=>{
+  const key='sales_forecast_v16',close='sales_forecast_vendor_closed_v66';
+  const make=()=>{
+    const events={},native=storage({[key]:'{}',[close]:'{"old":[]}'});
+    const window={requestAnimationFrame(){},requestIdleCallback(fn){events.idle=fn;},addEventListener(name,fn){events[name]=fn;}};
+    const create=vm.runInNewContext('('+fs.readFileSync(new URL('../dashboard-storage.js',import.meta.url),'utf8')+')',{window,setTimeout(){}});
+    const store=create(()=>native),state={up:fixture().uploads};
+    assert.equal(store.stageSales(state,{},()=>R.cacheSalesSnapshot(store,state,{},'2026-12-01T00:00:00Z')),true);
+    assert.equal(store.salesSnapshot(),state);
+    assert.equal(store.getItem(close),'{}');
+    assert.equal(native.getItem(key),'{}');
+    events['sf-tables-ready']();
+    return {events,native,store,state};
+  };
+  for(const name of ['pagehide','idle']){
+    const t=make();t.events[name]();assert.deepEqual(JSON.parse(t.native.getItem(key)),t.state);
+    t.store.setItem(key,'{"changed":true}');t.events.idle();assert.equal(t.native.getItem(key),'{"changed":true}');
+  }
+  const other=make();other.native.setItem(key,'{"newer":true}');other.events.idle();
+  assert.equal(other.store.salesSnapshot().newer,true);
+  const edit=make();edit.store.setItem(close,'{"new":[]}');edit.events.idle();
+  assert.equal(edit.native.getItem(close),'{"new":[]}');
+  const quota=make();quota.native.setItem=()=>{throw new Error('quota');};quota.events.idle();
+  assert.equal(quota.store.salesSnapshot(),quota.state);
+  assert.equal(quota.store.getItem(key),JSON.stringify(quota.state));
+});
 console.log('RELIABILITY COMPLETE:',count,'behavioral cases');

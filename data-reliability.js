@@ -214,6 +214,24 @@
   }
   function setView(update){Object.assign(view,update);renderProof();return {...view};}
   function stamp(iso){try{return new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'short',timeStyle:'short'}).format(new Date(iso));}catch(e){return '확인되지 않음';}}
+  function proofSummary(seed,uploads,requested){
+    // After seed load, the audit panel can read the exact same monthly ledger
+    // that drives the cards, without allocating and scanning another merged list.
+    if(browser.sfSalesIndex&&seed.length&&seed!==uploads){
+      const index=browser.sfSalesIndex(seed,uploads),month=requested||index.months.at(-1)||'';
+      const entry=index.radar.byMonth.get(month);
+      if(!entry)return {month,summary:monthSummary({uploads:[]},month)};
+      const dates=Object.keys(entry.daily).sort();
+      return {month,summary:{first:dates[0],last:entry.latest,rowCount:entry.rows.length,
+        dateCount:dates.length,total:entry.total,hasSeed:entry.hasSeed}};
+    }
+    const replaced=new Set(uploads.map(dateOf)),seedRows=seed.filter(row=>!replaced.has(dateOf(row)));
+    const combined={uploads:[...seedRows,...uploads]};
+    const month=requested||lastDataDate(combined).slice(0,7);
+    const summary=monthSummary(combined,month);
+    summary.hasSeed=seedRows.some(row=>dateOf(row).slice(0,7)===month);
+    return {month,summary};
+  }
   function renderProof(){
     if(!browser)return;
     const doc=browser.document,anchor=doc.getElementById('status');if(!anchor)return;
@@ -223,10 +241,7 @@
       box=doc.createElement('details');box.id='sfDataProof';box.append(doc.createElement('summary'),doc.createElement('div'));anchor.insertAdjacentElement('afterend',box);
     }
     const shared=view.shared||{uploads:[]},uploads=shared.uploads||[],seed=browser.SEED_DATA?.dailyRecords||[];
-    const replaced=new Set(uploads.map(dateOf)),seedRows=seed.filter(row=>!replaced.has(dateOf(row)));
-    const combined={uploads:[...seedRows,...uploads]};
-    const month=doc.getElementById('month')?.value||lastDataDate(combined).slice(0,7);
-    const summary=monthSummary(combined,month),cutoff=summary.last;
+    const {month,summary}=proofSummary(seed,uploads,doc.getElementById('month')?.value),cutoff=summary.last;
     const {source,asOf,basis}=periodBasis(shared,month,cutoff);
     const dateText=asOf?asOf+' '+(basis==='upload'?'업로드 기준':'실적 기준'):month?month+' 실적 없음':'기준일 확인 필요';
     const asof=doc.getElementById('asof');if(asof&&asof.textContent!==dateText)asof.textContent=dateText;
@@ -240,7 +255,7 @@
     const body=box.querySelector('div');body.replaceChildren();
     const line=text=>{const p=doc.createElement('p');p.textContent=text;body.appendChild(p);};
     line(dateText+(basis==='upload'&&cutoff&&cutoff!==asOf?' · 마지막 실적 '+cutoff:''));
-    line(source?'원본 파일: '+(source.fileName||'파일명 기록 없음')+' · 실적 수록 '+(source.firstDate||summary.first||'시작일 확인 필요')+' ~ '+(source.lastDate||source.date||cutoff||'마지막 실적일 확인 필요'):'원본 파일: '+(view.kind==='cached'?'이 브라우저에 이전 저장된 자료와 내장 기준자료입니다.':seedRows.some(r=>dateOf(r).slice(0,7)===month)?'이 월은 내장 기준자료를 포함합니다. 별도 원본 파일 기록은 없습니다.':'이 자료에는 원본 파일 기록이 없습니다.'));
+    line(source?'원본 파일: '+(source.fileName||'파일명 기록 없음')+' · 실적 수록 '+(source.firstDate||summary.first||'시작일 확인 필요')+' ~ '+(source.lastDate||source.date||cutoff||'마지막 실적일 확인 필요'):'원본 파일: '+(view.kind==='cached'?'이 브라우저에 이전 저장된 자료와 내장 기준자료입니다.':summary.hasSeed?'이 월은 내장 기준자료를 포함합니다. 별도 원본 파일 기록은 없습니다.':'이 자료에는 원본 파일 기록이 없습니다.'));
     if(source?.mergeMode)line('파일 반영: '+(source.mergeMode==='date-patch'?'수록 일자 추가·교체':'월 자료 교체')+(source.inputFirstDate?' · 파일 수록 '+source.inputFirstDate+' ~ '+(source.inputLastDate||source.inputFirstDate):''));
     line((month?month+' · ':'')+summary.rowCount.toLocaleString('ko-KR')+'개 매출 행 · '+summary.dateCount+'개 수록 일자'+(source&&source.total!==undefined&&Math.abs(summary.total-Number(source.total))<=.5?' · 저장된 월 누계 대조 완료':''));
     if(view.checkedAt)line('마지막 공용 자료 확인: '+stamp(view.checkedAt)+' (한국시간)');
