@@ -47,5 +47,5 @@ const biz=m=>{const[y,mo]=m.split('-').map(Number),a=[],kr=window.SEED_DATA?.krH
 }
 // Updated pages load the seed alongside shared sales. An older entry page can still open this module directly.
 if (window.SEED_DATA?.dailyRecords?.length) startWithSeed();
-else window.__sfLoadScript('data.js?v=124').then(startWithSeed).catch(error => window.__sfShowLoadError(error.message));
+else window.__sfLoadScript('data.js?v=125').then(startWithSeed).catch(error => window.__sfShowLoadError(error.message));
 })();

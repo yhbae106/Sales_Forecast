@@ -10,16 +10,19 @@
     const byMonth = new Map(), byGroup = new Map(), summaries = new Map();
     const replaced = new Set(uploads.map(r => r.d || r.date));
     const days = Object.create(null), last = {}, choices = new Map();
-    let legacySafe = true;
+    let legacySafe = true, previousDate, month, summary;
     function add(d,v,g,m,a) {
       if (!d) { legacySafe = false; return; }
-      const month = d.slice(0,7);
-      let summary = summaries.get(month);
-      if (!summary) {
-        summary = {rows:[], daily:{}, total:0, latest:'', last:null, entities:null};
-        summaries.set(month,summary);
-        byMonth.set(month,summary.rows);
-        days[month]=summary.daily;
+      if (d !== previousDate) {
+        previousDate = d;
+        month = d.slice(0,7);
+        summary = summaries.get(month);
+        if (!summary) {
+          summary = {rows:[], daily:{}, total:0, latest:'', last:null, entities:null};
+          summaries.set(month,summary);
+          byMonth.set(month,summary.rows);
+          days[month]=summary.daily;
+        }
       }
       const row = {d,v,g,m,a};
       summary.rows.push(row);
@@ -39,7 +42,8 @@
       let item=choices.get(g);
       if (!item) choices.set(g,item={first:month,vendors:new Map()});
       if (month<item.first) item.first=month;
-      if (!item.vendors.has(v)||month<item.vendors.get(v))item.vendors.set(v,month);
+      const first = item.vendors.get(v);
+      if (first===undefined || month<first) item.vendors.set(v,month);
     }
     for (const r of seed) if(!replaced.has(r.date)) {
       add(r.date,r.vendor||'',r.productGroup||'미분류',r.material||'미분류',Number(r.amount||0));
@@ -459,17 +463,24 @@ window.__sfBundledScripts = {
     if(!object(shared)||!Array.isArray(shared.uploads))throw new Error('공용 매출 자료의 형식이 올바르지 않습니다.');
     if(shared.sourceFiles!==undefined&&!Array.isArray(shared.sourceFiles))throw new Error('원본 파일 목록의 형식이 올바르지 않습니다.');
     for(const key of ['mbo','gmbo','sched','closedVendors','uiText'])if(shared[key]!==undefined&&!object(shared[key]))throw new Error('공용 설정의 형식이 올바르지 않습니다: '+key);
-    const verifiedDates=new Set(),byMonth=new Map();
-    for(const [i,row] of shared.uploads.entries()){
-      const amount=object(row)?amountOf(row):undefined,date=object(row)?dateOf(row):'';
-      if(!object(row)||(!verifiedDates.has(date)&&!validDate(date))||!String(row.v||row.vendor||'').trim()||amount===null||amount===undefined||String(amount).trim()===''||!Number.isFinite(Number(amount)))throw new Error('공용 매출 자료 '+(i+1)+'행의 일자·판매처·금액을 확인해 주세요.');
-      // Reuse this pass for source checks. Preserve the original order of additions.
-      const month=date.slice(0,7);
-      let summary=byMonth.get(month);
-      if(!summary){summary={total:0,last:'',dateCount:0};byMonth.set(month,summary);}
-      if(!verifiedDates.has(date)){verifiedDates.add(date);summary.dateCount++;}
-      if(date>summary.last)summary.last=date;
-      summary.total+=Number(amount);
+    const byDate=new Map(),byMonth=new Map();
+    for(let i=0;i<shared.uploads.length;i++){
+      const row=shared.uploads[i],isRow=object(row);
+      const date=isRow?dateOf(row):'',amount=isRow?amountOf(row):undefined;
+      let summary=byDate.get(date);
+      const numeric=typeof amount==='number'?amount:
+        (amount==null||String(amount).trim()===''?NaN:Number(amount));
+      if(!isRow||(!summary&&!validDate(date))||!String(row.v||row.vendor||'').trim()||!Number.isFinite(numeric))throw new Error('공용 매출 자료 '+(i+1)+'행의 일자·판매처·금액을 확인해 주세요.');
+      // Resolve each distinct date once. Keep every addition in source order.
+      if(!summary){
+        const month=date.slice(0,7);
+        summary=byMonth.get(month);
+        if(!summary){summary={total:0,last:'',dateCount:0};byMonth.set(month,summary);}
+        byDate.set(date,summary);
+        summary.dateCount++;
+        if(date>summary.last)summary.last=date;
+      }
+      summary.total+=numeric;
     }
     const latest=new Map();
     for(const src of shared.sourceFiles||[]){
@@ -651,7 +662,7 @@ const setBrand=()=>{const e=$('.eyebrow'),h=$('.top h1');if(e)e.textContent='SCM
 const load=src=>window.__sfLoadScript(src);
 function loadSeed() {
   if (window.SEED_DATA?.dailyRecords?.length) return Promise.resolve();
-  return load('data.js?v=124').then(() => {
+  return load('data.js?v=125').then(() => {
     if (!window.SEED_DATA?.dailyRecords?.length) throw new Error('기준 매출 자료를 확인할 수 없습니다.');
   });
 }
@@ -687,8 +698,11 @@ async function readSharedApi(){
 function lastDate(shared){return reliability.lastDataDate(shared)}
 function displayDate(shared,dataLast){const month=String(dataLast||'').slice(0,7),hasSource=!!(shared?.sourceFiles||[]).some(s=>(s.month||String(s.lastDate||s.date||'').slice(0,7))===month);window.__SF_DATE_BASIS=hasSource?'upload':'sales';return hasSource?reliability.sourceAsOfDate(shared,month,dataLast):(dataLast||'')}
 function readLocal(){try{return JSON.parse(localStorage.getItem(STORE)||localStorage.getItem('sales_forecast_v15')||'{}')}catch(e){return{}}}
-async function hydrate(){
+async function hydrate(seedReady){
+  // Download both sources concurrently. Build the audit summary only when
+  // it can reuse the same combined index as the forecast and detail tables.
   const shared=await readSharedApi();
+  await seedReady;
   if(controller.signal.aborted||generation!==window.__sfBootstrapGeneration){const error=new Error('이전 자료 확인을 취소했습니다.');error.name='AbortError';throw error}
   const up=shared.uploads;window.__SF_SHARED_UPLOADS=up;window.__sfSharedMeta=shared;window.__SF_UI_TEXT=shared.uiText&&typeof shared.uiText==='object'?shared.uiText:{};window.__SF_DASHBOARD_THEME='default';document.documentElement.dataset.sfTheme='default';window.__SF_LAST_UPLOAD_DIFF=shared.lastUploadDiff||null;window.__sfReadShared=window.__sfReadShared||readSharedApi;
   const local = shared.mbo != null && shared.gmbo != null && shared.sched != null ? {} : readLocal();
@@ -717,11 +731,12 @@ function useCached(error){
 }
 (async()=>{
   setBrand();
-  const shared = hydrate().catch(error => {
+  const seedReady = loadSeed();
+  const shared = hydrate(seedReady).catch(error => {
     if (error.name === 'AbortError') throw error;
     useCached(error);
   });
-  try { await Promise.all([shared, loadSeed()]); }
+  try { await Promise.all([shared, seedReady]); }
   catch (error) { if (error.name === 'AbortError') return; throw error; }
   if (controller.signal.aborted || generation !== window.__sfBootstrapGeneration) return;
   const restoreStore=installMemoryStore();
@@ -786,7 +801,7 @@ const biz=m=>{const[y,mo]=m.split('-').map(Number),a=[],kr=window.SEED_DATA?.krH
 }
 // Updated pages load the seed alongside shared sales. An older entry page can still open this module directly.
 if (window.SEED_DATA?.dailyRecords?.length) startWithSeed();
-else window.__sfLoadScript('data.js?v=124').then(startWithSeed).catch(error => window.__sfShowLoadError(error.message));
+else window.__sfLoadScript('data.js?v=125').then(startWithSeed).catch(error => window.__sfShowLoadError(error.message));
 })();
 
 },

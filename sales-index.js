@@ -8,16 +8,19 @@
     const byMonth = new Map(), byGroup = new Map(), summaries = new Map();
     const replaced = new Set(uploads.map(r => r.d || r.date));
     const days = Object.create(null), last = {}, choices = new Map();
-    let legacySafe = true;
+    let legacySafe = true, previousDate, month, summary;
     function add(d,v,g,m,a) {
       if (!d) { legacySafe = false; return; }
-      const month = d.slice(0,7);
-      let summary = summaries.get(month);
-      if (!summary) {
-        summary = {rows:[], daily:{}, total:0, latest:'', last:null, entities:null};
-        summaries.set(month,summary);
-        byMonth.set(month,summary.rows);
-        days[month]=summary.daily;
+      if (d !== previousDate) {
+        previousDate = d;
+        month = d.slice(0,7);
+        summary = summaries.get(month);
+        if (!summary) {
+          summary = {rows:[], daily:{}, total:0, latest:'', last:null, entities:null};
+          summaries.set(month,summary);
+          byMonth.set(month,summary.rows);
+          days[month]=summary.daily;
+        }
       }
       const row = {d,v,g,m,a};
       summary.rows.push(row);
@@ -37,7 +40,8 @@
       let item=choices.get(g);
       if (!item) choices.set(g,item={first:month,vendors:new Map()});
       if (month<item.first) item.first=month;
-      if (!item.vendors.has(v)||month<item.vendors.get(v))item.vendors.set(v,month);
+      const first = item.vendors.get(v);
+      if (first===undefined || month<first) item.vendors.set(v,month);
     }
     for (const r of seed) if(!replaced.has(r.date)) {
       add(r.date,r.vendor||'',r.productGroup||'미분류',r.material||'미분류',Number(r.amount||0));

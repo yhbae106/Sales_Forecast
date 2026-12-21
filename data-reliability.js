@@ -88,17 +88,24 @@
     if(!object(shared)||!Array.isArray(shared.uploads))throw new Error('공용 매출 자료의 형식이 올바르지 않습니다.');
     if(shared.sourceFiles!==undefined&&!Array.isArray(shared.sourceFiles))throw new Error('원본 파일 목록의 형식이 올바르지 않습니다.');
     for(const key of ['mbo','gmbo','sched','closedVendors','uiText'])if(shared[key]!==undefined&&!object(shared[key]))throw new Error('공용 설정의 형식이 올바르지 않습니다: '+key);
-    const verifiedDates=new Set(),byMonth=new Map();
-    for(const [i,row] of shared.uploads.entries()){
-      const amount=object(row)?amountOf(row):undefined,date=object(row)?dateOf(row):'';
-      if(!object(row)||(!verifiedDates.has(date)&&!validDate(date))||!String(row.v||row.vendor||'').trim()||amount===null||amount===undefined||String(amount).trim()===''||!Number.isFinite(Number(amount)))throw new Error('공용 매출 자료 '+(i+1)+'행의 일자·판매처·금액을 확인해 주세요.');
-      // Reuse this pass for source checks. Preserve the original order of additions.
-      const month=date.slice(0,7);
-      let summary=byMonth.get(month);
-      if(!summary){summary={total:0,last:'',dateCount:0};byMonth.set(month,summary);}
-      if(!verifiedDates.has(date)){verifiedDates.add(date);summary.dateCount++;}
-      if(date>summary.last)summary.last=date;
-      summary.total+=Number(amount);
+    const byDate=new Map(),byMonth=new Map();
+    for(let i=0;i<shared.uploads.length;i++){
+      const row=shared.uploads[i],isRow=object(row);
+      const date=isRow?dateOf(row):'',amount=isRow?amountOf(row):undefined;
+      let summary=byDate.get(date);
+      const numeric=typeof amount==='number'?amount:
+        (amount==null||String(amount).trim()===''?NaN:Number(amount));
+      if(!isRow||(!summary&&!validDate(date))||!String(row.v||row.vendor||'').trim()||!Number.isFinite(numeric))throw new Error('공용 매출 자료 '+(i+1)+'행의 일자·판매처·금액을 확인해 주세요.');
+      // Resolve each distinct date once. Keep every addition in source order.
+      if(!summary){
+        const month=date.slice(0,7);
+        summary=byMonth.get(month);
+        if(!summary){summary={total:0,last:'',dateCount:0};byMonth.set(month,summary);}
+        byDate.set(date,summary);
+        summary.dateCount++;
+        if(date>summary.last)summary.last=date;
+      }
+      summary.total+=numeric;
     }
     const latest=new Map();
     for(const src of shared.sourceFiles||[]){
