@@ -24,6 +24,7 @@ function data(z=state()){
   const uploads=Array.isArray(local)&&local.length?local:(window.__SF_SHARED_UPLOADS||EMPTY_ROWS);
   if(dataCache?.seed===seed&&dataCache.uploads===uploads)return dataCache;
 
+  if(window.sfSalesIndex)return dataCache=window.sfSalesIndex(seed,uploads).radar;
   const replacedDates=new Set(uploads.map(r=>r.d||r.date)),byMonth=new Map();
   function add(d,v,g,a){
     const key=d?.slice(0,7);
@@ -54,6 +55,8 @@ function eq(m,ph,bnd){const b=biz(m),a=bnd[0],c=bnd[1];let i=ph[0]===0?Math.roun
 function entitiesAt(month,cut){
   if(!month)return{vendors:{},groups:{}};
   if(month.entities&&month.entities.cut===cut)return month.entities;
+  const recent=month.recentEntities||=new Map();
+  if(recent.has(cut))return recent.get(cut);
   const vendors={},groups={};
   for(const r of month.rows){
     if(cut&&r.d>cut)continue;
@@ -61,6 +64,8 @@ function entitiesAt(month,cut){
     if(r.g)groups[r.g]=(groups[r.g]||0)+r.a;
   }
   month.entities={cut,vendors,groups};
+  if(recent.size>=6)recent.delete(recent.keys().next().value);
+  recent.set(cut,month.entities);
   return month.entities;
 }
 function classify(now,expected){const diff=now-expected,ratio=expected?now/expected:(now>0?9:0),material=Math.max(now,expected);if(material<3e7)return null;if(ratio<.70&&diff<-2e7)return{signal:'부진',tone:'bad',score:Math.abs(diff)*(1+(.70-ratio))};if(ratio>1.45&&diff>2e7)return{signal:'급증',tone:'up',score:Math.abs(diff)*(1+(ratio-1.45)*.4)};if(ratio<.85&&diff<-1e7)return{signal:'주의',tone:'warn',score:Math.abs(diff)*.7};if(ratio>1.25&&diff>1e7)return{signal:'증가',tone:'up',score:Math.abs(diff)*.6};return null}

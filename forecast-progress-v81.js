@@ -25,6 +25,7 @@ function build(){
  return {...cache,z};
 }
 function indexRows(seed,up){
+ if(window.sfSalesIndex)return window.sfSalesIndex(seed,up).daily;
  const replaced=new Set(up.map(r=>r.d||r.date)),dailies={};
  function add(date,amount){
   if(!date)return;

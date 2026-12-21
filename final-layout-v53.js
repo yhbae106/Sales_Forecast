@@ -53,10 +53,20 @@ function navigation(){
  b.innerHTML='<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+navIcon[key]+'"/></svg><span class="sf-nav-long">'+text+'</span><span class="sf-nav-short">'+shortName[key]+'</span>';nav.appendChild(b)}($('#sfOverviewHead')||cards).insertAdjacentElement('beforebegin',nav)}
   for(const[key,,resolve]of destinations){const target=resolve(),button=nav.querySelector('[data-sf-jump="'+key+'"]');if(button)button.hidden=!target;if(target){track?.observe(target);target.classList.add('sf-jump-target');target.setAttribute('tabindex','-1')}}
 }
+const names=new WeakMap();
 function applyGroupSearch(){
   const input=$('#sfGroupSearch'),count=$('#sfGroupSearchCount'),clear=$('#sfGroupSearchClear'),note=$('#sfGroupSearchEmpty');if(!input)return;
   const query=input.value.trim().normalize('NFKC').toLocaleLowerCase('ko-KR'),rows=[...document.querySelectorAll('#groupTable tbody tr[data-v61-group]')];let visible=0;
-  for(const row of rows){const name=(row.dataset.v61Group||'').normalize('NFKC').toLocaleLowerCase('ko-KR'),match=!query||name.includes(query);row.hidden=!match;row.dataset.sfSearchHidden=String(!match);if(match)visible++}
+  for(const row of rows){
+    let match=true;
+    if(query){
+      if(!names.has(row))names.set(row,(row.dataset.v61Group||'').normalize('NFKC').toLocaleLowerCase('ko-KR'));
+      match=names.get(row).includes(query);
+    }
+    if(row.hidden===match)row.hidden=!match;
+    if(row.dataset.sfSearchHidden!==String(!match))row.dataset.sfSearchHidden=String(!match);
+    if(match)visible++;
+  }
   if(count)count.textContent=query?`${visible} / ${rows.length}개 제품군 · 검색 결과만 Excel로 저장`:`${rows.length}개 제품군`;
   const footer=$('#groupTable')?.tFoot?.rows[0];if(footer){footer.hidden=!!query;footer.dataset.sfSearchHidden=String(!!query)}
   if(clear)clear.hidden=!input.value;if(note){note.hidden=!query||visible>0;note.textContent='검색 결과가 없습니다. 제품군명을 확인하거나 검색을 지우세요.'}

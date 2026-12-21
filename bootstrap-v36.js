@@ -7,7 +7,7 @@ const setBrand=()=>{const e=$('.eyebrow'),h=$('.top h1');if(e)e.textContent='SCM
 const load=src=>window.__sfLoadScript(src);
 function loadSeed() {
   if (window.SEED_DATA?.dailyRecords?.length) return Promise.resolve();
-  return load('data.js?v=123').then(() => {
+  return load('data.js?v=124').then(() => {
     if (!window.SEED_DATA?.dailyRecords?.length) throw new Error('기준 매출 자료를 확인할 수 없습니다.');
   });
 }
@@ -52,7 +52,14 @@ async function hydrate(){
   if (shared.closedVendors == null) try { localClosed = JSON.parse(localStorage.getItem(CLOSE_KEY) || '{}'); } catch {}
   const lean={mbo:shared.mbo??local.mbo??{},gmbo:shared.gmbo??local.gmbo??local.groupMbo??{},sched:shared.sched??local.sched??{},up,sourceFiles:shared.sourceFiles||[]};
   window.__SF_BOOTSTRAP_LEAN=lean;window.__SF_SHARED_CLOSED=shared.closedVendors??localClosed;
-  window.__SF_SHARED_STORAGE_FAILED=!reliability.cacheSalesSnapshot(localStorage,lean,window.__SF_SHARED_CLOSED,shared.updatedAt);
+  const closed=window.__SF_SHARED_CLOSED;
+  window.__SF_SHARED_STORAGE_FAILED=false;
+  const persist=()=>{
+    const ok=reliability.cacheSalesSnapshot(localStorage,lean,closed,shared.updatedAt);
+    window.__SF_SHARED_STORAGE_FAILED=!ok;
+    if(!ok&&reliability.getView().shared===shared)reliability.setView({message:'현재 공용 자료를 표시합니다. 브라우저 저장 공간이 부족해 오프라인 사본은 갱신하지 못했습니다.'});
+  };
+  if(!localStorage.stageSales?.(lean,closed,persist))persist();
   const last=lastDate(shared);window.__SF_SHARED_LAST=last;window.__SF_DISPLAY_DATE=displayDate(shared,last);
   reliability.setView({kind:'live',shared,checkedAt:new Date().toISOString(),message:window.__SF_SHARED_STORAGE_FAILED?'현재 공용 자료를 표시합니다. 브라우저 저장 공간이 부족해 오프라인 사본은 갱신하지 못했습니다.':''});return last;
 }

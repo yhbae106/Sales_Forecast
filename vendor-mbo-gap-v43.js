@@ -7,6 +7,14 @@ function vendorTotals(){
  const state=localStorage.salesSnapshot?.()||JSON.parse(localStorage.getItem('sales_forecast_v16')||localStorage.getItem('sales_forecast_v15')||'{}');
  const up=state.up||state.uploadRows||state.uploads||window.__SF_SHARED_UPLOADS||[],seed=window.SEED_DATA?.dailyRecords||[];
  if(bucketCache?.seed===seed&&bucketCache.up===up)return bucketCache.totals;
+ const shared=window.__sfVendorTotals?.(seed,up);
+ if(shared&&shared.seed===seed&&shared.uploads===up){
+  const totals=new Map();
+  for(const [m,row] of Object.entries(shared.vendor)){
+   totals.set(m,Object.fromEntries(ALL_BUCKETS.map(v=>[v,v===OUT?row.__outside:N(row[v])])));
+  }
+  bucketCache={seed,up,totals};return totals;
+ }
  const totals=new Map(),replaced=new Set(up.map(r=>r.d||r.date));
  function add(row){
   const month=(row.d||row.date||'').slice(0,7),v=row.v||row.vendor;

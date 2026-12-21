@@ -18,6 +18,12 @@ function data(settings){
  const uploads=Array.isArray(source)&&source.length?source:(window.__SF_SHARED_UPLOADS||emptyRows);
  const seed=window.SEED_DATA?.dailyRecords||emptyRows;
  if(dataCache&&dataCache.seed===seed&&dataCache.uploads===uploads)return dataCache;
+ if(window.sfSalesIndex){
+  const index=window.sfSalesIndex(seed,uploads),vendor={};
+  for(const [month,rows] of index.byMonth)vendor[month]=sameDateMap(rows,null);
+  paceCache=null;
+  return dataCache={seed,uploads,vendor,byMonth:Object.fromEntries(index.byMonth),last:index.last,months:index.months};
+ }
  const replaced=new Set(uploads.map(r=>r.d||r.date));
  const byMonth={},vendor={},last={};
  function add(date,name,amount){
@@ -48,15 +54,19 @@ function inferredBounds(m,hist,sched){const b=biz(m),den=Math.max(1,b.length-1),
 function bounds(m,hist,sched){const s=sched[m]||[],a=schedIndex(m,s[0]),b=schedIndex(m,s[1]);return a!=null&&b!=null&&b>a?[a,b]:inferredBounds(m,hist,sched)}
 function phase(m,date,bnd){const b=biz(m),i=Math.max(0,b.filter(d=>d<=date).length-1),[a,c]=bnd;return i<=a?[0,a?i/a:0]:i<=c?[1,(i-a)/Math.max(1,c-a)]:[2,(i-c)/Math.max(1,b.length-1-c)]}
 function equivalent(m,ph,bnd){const b=biz(m),[a,c]=bnd,i=ph[0]===0?Math.round(a*ph[1]):ph[0]===1?Math.round(a+(c-a)*ph[1]):Math.round(c+(b.length-1-c)*ph[1]);return b[Math.max(0,Math.min(b.length-1,i))]||''}
-function sameDateMap(monthRows,cut){const mp={__total:0,__outside:0,__bk:0};for(const r of monthRows){if(r.d>cut)continue;mp.__total+=r.a;if(KN.includes(r.v))mp[r.v]=(mp[r.v]||0)+r.a;else mp.__outside+=r.a;if(BK.includes(r.v))mp.__bk+=r.a}return mp}
+function sameDateMap(monthRows,cut){const mp={__total:0,__outside:0,__bk:0};for(const r of monthRows){if(cut!=null&&r.d>cut)continue;mp.__total+=r.a;if(KN.includes(r.v))mp[r.v]=(mp[r.v]||0)+r.a;else mp.__outside+=r.a;if(BK.includes(r.v))mp.__bk+=r.a}return mp}
 function paceContext(cur,hist,settings=state(),d=data(settings)){
  const last=d.last[cur]||'',raw=window.SFDataReliability?.sourceAsOfDate(window.__sfSharedMeta||{},cur,last)||last,asOf=raw?.slice(0,7)===cur?raw:last;
  const sched={...DEFAULT_S,...(window.__sfSharedMeta?.sched||{}),...(settings.sched||{})};
  const sig=cur+'|'+hist.join(',')+'|'+asOf+'|'+JSON.stringify(sched);
  if(paceCache&&paceSig===sig)return paceCache;
+ const recent=d.recentPace||=new Map();
+ if(recent.has(sig)){paceSig=sig;return paceCache=recent.get(sig)}
  const currentBiz=biz(cur),elapsed=currentBiz.filter(x=>x<=asOf).length,cuts={},aligned={};
  if(asOf&&hist.length&&elapsed>0){const ph=phase(cur,asOf,bounds(cur,hist,sched));for(const m of hist){cuts[m]=equivalent(m,ph,bounds(m,hist,sched));aligned[m]=sameDateMap(d.byMonth[m]||emptyRows,cuts[m])}}
- paceCache={month:cur,asOf,last,elapsed,totalBiz:currentBiz.length,cuts,aligned,available:!!(asOf&&hist.length&&elapsed>0)};paceSig=sig;return paceCache
+ paceCache={month:cur,asOf,last,elapsed,totalBiz:currentBiz.length,cuts,aligned,available:!!(asOf&&hist.length&&elapsed>0)};paceSig=sig;
+ if(recent.size>=10)recent.delete(recent.keys().next().value);
+ recent.set(sig,paceCache);return paceCache
 }
 function alignedAmount(v,m,context){const mp=context.aligned[m]||{};if(v==='백제약품 전체 합계')return N(mp.__bk);if(v==='권역 외 업체')return N(mp.__outside);if(!v)return N(mp.__total);return N(mp[v])}
 function metrics(v,cur,hist,show,pace=paceContext(cur,hist),totals=data(state()).vendor){
@@ -93,15 +103,26 @@ function renderVendor(){
  const box=t.closest('.table');if(box&&lastViewMonth!==cur){lastViewMonth=cur;window.SFSalesPace.showRecent(box)}
  window.__SF_VENDOR_PACE_META={asOf:pace.asOf,range};window.dispatchEvent(new CustomEvent('sf-vendor-table-rendered',{detail:{month:cur,asOf:pace.asOf}}))
 }
+window.__sfVendorTotals=(seed,uploads)=>data({up:uploads});
 window.__sfVendorPaceContext=paceContext;
 window.__sfVendorPaceMetrics=metrics;
 
+function selectVendor(){
+ const table=$('#vendorTable');
+ if(!table?.tHead||table.dataset.v39!==active()){render();return}
+ for(const row of table.querySelectorAll('tbody tr[data-v39]')){
+  const selected=row.dataset.v39===upperVendor;
+  row.classList.toggle('v39-selected',selected);
+  row.querySelector('.sf-vendor-drill')?.setAttribute('aria-pressed',String(selected));
+ }
+ window.__SF_UPPER_VENDOR=upperVendor;
+}
 function render(){if(busy)return;busy=true;try{style();renderVendor();window.__SF_UPPER_VENDOR=upperVendor}finally{busy=false}}
-document.addEventListener('click',e=>{if(e.target.closest('.v67-close-btn,[data-v67-close]'))return;const r=e.target.closest('#vendorTable [data-v39]');if(r){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();upperVendor=r.dataset.v39;render();window.dispatchEvent(new CustomEvent('sf-vendor-scope-change',{detail:{vendor:upperVendor}}));return}const reset=e.target.closest('#vendorTable [data-v39-reset]');if(reset){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();upperVendor='';render();window.dispatchEvent(new CustomEvent('sf-vendor-scope-change',{detail:{vendor:''}}))}},true);
+document.addEventListener('click',e=>{if(e.target.closest('.v67-close-btn,[data-v67-close]'))return;const r=e.target.closest('#vendorTable [data-v39]');if(r){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();upperVendor=r.dataset.v39;selectVendor();window.dispatchEvent(new CustomEvent('sf-vendor-scope-change',{detail:{vendor:upperVendor}}));return}const reset=e.target.closest('#vendorTable [data-v39-reset]');if(reset){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();upperVendor='';selectVendor();window.dispatchEvent(new CustomEvent('sf-vendor-scope-change',{detail:{vendor:''}}))}},true);
 document.addEventListener('change',e=>{if(e.target?.id==='month')render()});
 window.addEventListener('sf-core-ready',render);
 window.addEventListener('sf-settings-committed',render);
-window.addEventListener('sf-radar-vendor-select',e=>{upperVendor=e.detail?.vendor||'';render();window.dispatchEvent(new CustomEvent('sf-vendor-scope-change',{detail:{vendor:upperVendor}}))});
+window.addEventListener('sf-radar-vendor-select',e=>{upperVendor=e.detail?.vendor||'';selectVendor();window.dispatchEvent(new CustomEvent('sf-vendor-scope-change',{detail:{vendor:upperVendor}}))});
 window.addEventListener('sf-data-refreshed',()=>{dataCache=null;paceCache=null;paceSig='';render()});
 
 })();

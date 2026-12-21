@@ -434,3 +434,7 @@ main.wrap .sf-section-nav .sf-nav-short{display:none}
  main.wrap .table :is(td,th){line-height:1.55}
  .sf-plot{touch-action:pan-y pinch-zoom}
 }
+
+@media screen{
+ main.wrap .table.v61-detail-wrap{content-visibility:auto;contain-intrinsic-block-size:auto 540px}
+}

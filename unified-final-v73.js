@@ -61,6 +61,7 @@ function salesIndex(z=state()){
  const uploads=Array.isArray(local)&&local.length?local:(window.__SF_SHARED_UPLOADS||EMPTY_ROWS);
  if(indexCache?.seed===seed&&indexCache.uploads===uploads)return indexCache;
 
+ if(window.sfSalesIndex)return indexCache=window.sfSalesIndex(seed,uploads);
  const replacedDates=new Set(uploads.map(r=>r.d||r.date)),byMonth=new Map(),byGroup=new Map();
  function add(row){
   const month=row.d?.slice(0,7);
@@ -113,8 +114,20 @@ function currentTh(k,l,sk,sd){return`<th ${sortAttrs(k,sk,sd)} data-v61="${X(k)}
 function sortRows(rows,k,d){const val=(r,key)=>key==='name'?r.name:key.startsWith('m:')?N(r.months[key.slice(2)]):N(r[key]);rows.sort((a,b)=>k==='name'?(d==='asc'?1:-1)*String(a.name).localeCompare(String(b.name),'ko'):(d==='asc'?1:-1)*(val(a,k)-val(b,k)));return rows}
 function paceFor(hist){const fn=window.__sfVendorPaceContext;if(typeof fn!=='function')return null;const p=fn(cur(),hist);return p?.available&&p.month===cur()?p:null}
 const eok1=v=>Math.sign(v)*Math.round(Math.abs(v)/1e7)/10,dFmt=v=>v==null?'—':eok1(v)===0?'0.0':(eok1(v)>0?'+':'')+W(v),dTone=v=>v==null||eok1(v)===0?'v61-neutral':eok1(v)>0?'v61-pos':'v61-neg',nFmt=v=>v==null?'—':W(v);
+// Keep a small number of recently visited scopes. The on-screen sort and
+// forecast annotations must never mutate a cached result.
+const metricCache=new WeakMap();
 function metrics(kind,vendor='',group='',index=salesIndex()){
  const selected=cur(),{ms,hist,show,last}=history(index,selected),maps={},stage={},pace=paceFor(hist);
+ let cache=metricCache.get(index);
+ if(!cache)metricCache.set(index,cache=new Map());
+ const key=JSON.stringify([kind,vendor,group,selected,pace?.cuts]);
+ const copy=data=>({...data,rows:data.rows.map(row=>({...row}))});
+ if(cache.has(key)){
+  const hit=cache.get(key);
+  cache.delete(key);cache.set(key,hit);
+  return copy(hit);
+ }
  const byMonth=group?index.byGroup.get(group)?.byMonth:index.byMonth;
  for(const m of ms){
   const rows=scope(byMonth?.get(m)||EMPTY_ROWS,vendor);
@@ -122,18 +135,32 @@ function metrics(kind,vendor='',group='',index=salesIndex()){
   maps[m]=totals;stage[m]=aligned;
  }
  const names=[...new Set(ms.flatMap(m=>Object.keys(maps[m]||{})))],cm=maps[selected]||{};
- return{show,last,rows:names.map(name=>{
+ const result={show,last,rows:names.map(name=>{
   const mo=Object.fromEntries(show.map(m=>[m,N(maps[m]?.[name])])),avg=hist.length?hist.reduce((s,m)=>s+N(maps[m]?.[name]),0)/hist.length:0,now=N(cm[name]),prev=N(maps[last]?.[name]);
   const expected=pace?hist.reduce((s,m)=>s+N(stage[m]?.[name]),0)/hist.length:null,prevStage=pace?N(stage[last]?.[name]):null;
   return{name,months:mo,avg,now,prev,expected,prevDiff:prevStage==null?null:now-prevStage,avgDiff:expected==null?null:now-expected,rate:expected>0?now/expected:null};
- })}
+ })};
+ if(cache.size>=24)cache.delete(cache.keys().next().value);
+ cache.set(key,result);
+ return copy(result);
 }
 let forecastCache;
+const projections=new WeakMap();
 function forecastView(index,vendor=''){
  const model=window.__SF_FORECAST_V81,engine=window.SFProductForecast;
  if(!engine||model?.month!==cur()||!model?.boundary||!Number.isFinite(model.forecast))return null;
  if(forecastCache?.index!==index||forecastCache.model!==model){
-  forecastCache={index,model,data:engine.build(index,model),scopes:new Map()};
+  let recent=projections.get(index);
+  if(!recent)projections.set(index,recent=new Map());
+  // All inputs used to allocate the forecast are part of the key, even when
+  // the headline total is unchanged after a schedule or vendor-close edit.
+  const key=JSON.stringify([model.month,model.effectiveCurrent,model.forecast,model.goalProgress,
+   model.boundary.finalized,model.historyCuts,model.closedVendors]);
+  if(!recent.has(key)){
+   if(recent.size>=4)recent.delete(recent.keys().next().value);
+   recent.set(key,{data:engine.build(index,model),scopes:new Map()});
+  }
+  forecastCache={index,model,...recent.get(key)};
  }
  const {data,scopes}=forecastCache;
  if(!data)return null;
@@ -145,10 +172,11 @@ function forecastView(index,vendor=''){
  }
  return scopes.get(vendor);
 }
+const wonFormat=new Intl.NumberFormat('ko-KR');
 const forecastLabel='예상 마감(억)';
 function forecastCell(value){
  if(value==null)return '<td class="sf-forecast-cell">—</td>';
- return `<td class="sf-forecast-cell" data-sf-forecast-won="${value}" title="${value.toLocaleString('ko-KR')}원">${window.SFProductForecast.eok(value)}</td>`;
+ return `<td class="sf-forecast-cell" data-sf-forecast-won="${value}" title="${wonFormat.format(value)}원">${window.SFProductForecast.eok(value)}</td>`;
 }
 function forecastItems(view,group,visibleGroups){
  if(!view)return [];
@@ -374,6 +402,7 @@ function skuScope(group,vendor){
 }
 
 const pageSize=40;
+const normalizeSku=s=>s.normalize('NFKC').replace(/\s+/g,'').toLowerCase();
 let skuPage=0,skuSearch='',skuScopeKey='',allSkuCache=null;
 function skuControls(table,enabled){
  const panel=table.closest('section.panel');
@@ -393,18 +422,24 @@ function renderSku(index=salesIndex()){
  const t=$('#v51CompareTable');if(!t||!cur())return;
  const vendor=$('#v51Vendor')?.value||'',group=$('#v51Group')?.value||'';
  const tools=skuControls(t,!group);
- const scopeKey=[cur(),group,vendor,cSort,cDir].join('|');
+ const scopeKey=JSON.stringify([cur(),group,vendor,cSort,cDir]);
  if(skuScopeKey!==scopeKey){skuPage=0;skuScopeKey=scopeKey}
- if(group){skuSearch='';if(tools)tools.querySelector('input').value='';renderSkuMatrix(t,vendor,group,index);return}
- window.__SF_SKU_VENDOR_EXPORT=null;t.classList.remove('sku-v115-matrix','sku-v115-single');
+ if(group){allSkuCache=null;skuSearch='';if(tools)tools.querySelector('input').value='';renderSkuMatrix(t,vendor,group,index);return}
+ t.classList.remove('sku-v115-matrix','sku-v115-single');
  const mm=String(Number(cur().slice(5,7)))+'월 누계';
  if(allSkuCache?.index!==index||allSkuCache?.key!==scopeKey){
   const data=metrics('m',vendor,group,index);
   sortRows(data.rows,cSort,cDir);
+  for(const row of data.rows)row.searchName=normalizeSku(row.name);
   allSkuCache={index,key:scopeKey,data};
  }
- const r=allSkuCache.data,normalize=s=>s.normalize('NFKC').replace(/\s+/g,'').toLowerCase();
- const query=normalize(skuSearch),matched=query?r.rows.filter(row=>normalize(row.name).includes(query)):r.rows;
+ const r=allSkuCache.data;
+ const query=normalizeSku(skuSearch);
+ if(query!==allSkuCache.query){
+  allSkuCache.query=query;
+  allSkuCache.matches=query?r.rows.filter(row=>row.searchName.includes(query)):r.rows;
+ }
+ const matched=allSkuCache.matches;
  const pages=Math.max(1,Math.ceil(matched.length/pageSize));
  skuPage=Math.max(0,Math.min(pages-1,skuPage));
  const start=skuPage*pageSize,visible=matched.slice(start,start+pageSize);
@@ -418,10 +453,20 @@ function renderSku(index=salesIndex()){
  // Export every result in sort order, independent of the current page.
  const heads=['SKU / 상세 제품명',...r.show.map(m=>m.slice(2).replace('-','.')),'확정월 평균',mm,'기준일 기대 누계','전월 동일시점 대비 증감','확정월 동일시점 대비 증감','기준일 대비 매출률 (%)'];
  const asAmount=n=>n==null?null:n/1e8;
- window.__SF_SKU_VENDOR_EXPORT={month:cur(),group,vendor,count:matched.length,rows:[heads,...matched.map(x=>[
+ if(allSkuCache.exported!==matched){
+  allSkuCache.exported=matched;
+  window.__SF_SKU_VENDOR_EXPORT={month:cur(),group,vendor,count:matched.length,rows:[heads,...matched.map(x=>[
   x.name,...r.show.map(m=>asAmount(x.months[m])),...[x.avg,x.now,x.expected,x.prevDiff,x.avgDiff].map(asAmount),x.rate==null?null:x.rate*100
- ])]};
- const cols=7+r.show.length,body=visible.length?visible.map(x=>`<tr><td>${X(x.name)}</td>${r.show.map(m=>`<td>${W(x.months[m])}</td>`).join('')}<td>${W(x.avg)}</td><td class="v61-current">${W(x.now)}</td><td class="v61-benchmark">${nFmt(x.expected)}</td><td class="${dTone(x.prevDiff)}">${dFmt(x.prevDiff)}</td><td class="${dTone(x.avgDiff)}">${dFmt(x.avgDiff)}</td>${window.SFSalesPace.cell(x.rate,'group')}</tr>`).join(''):`<tr><td colspan="${cols}">선택 조건에 조회 가능한 SKU가 없습니다.</td></tr>`;
+  ])]};
+ }
+ const prior=allSkuCache.visible;
+ if(prior&&prior.length===visible.length&&prior.every((x,i)=>x===visible[i]))return;
+ allSkuCache.visible=visible;
+ const cols=7+r.show.length,body=visible.length?visible.map(x=>x.html??=`<tr><td>${X(x.name)}</td>${r.show.map(m=>`<td>${W(x.months[m])}</td>`).join('')}<td>${W(x.avg)}</td><td class="v61-current">${W(x.now)}</td><td class="v61-benchmark">${nFmt(x.expected)}</td><td class="${dTone(x.prevDiff)}">${dFmt(x.prevDiff)}</td><td class="${dTone(x.avgDiff)}">${dFmt(x.avgDiff)}</td>${window.SFSalesPace.cell(x.rate,'group')}</tr>`).join(''):`<tr><td colspan="${cols}">선택 조건에 조회 가능한 SKU가 없습니다.</td></tr>`;
+ if(prior&&t.tBodies?.[0]){
+  t.tBodies[0].innerHTML=body;
+  return;
+ }
  t.innerHTML=`<thead><tr>${th('name','SKU / 상세 제품명',cSort,cDir)}${r.show.map(m=>th('m:'+m,m.slice(2).replace('-','.'),cSort,cDir)).join('')}${th('avg','확정월 평균',cSort,cDir)}${currentTh('now',mm,cSort,cDir)}${th('expected','기준일 기대 누계',cSort,cDir)}${th('prevDiff','전월 동일시점 대비 증감',cSort,cDir)}${th('avgDiff','확정월 동일시점 대비 증감',cSort,cDir)}${th('rate','기준일 대비 매출률',cSort,cDir)}</tr></thead><tbody>${body}</tbody>`;
  fitHistory(t,r.show.length)
 }
@@ -477,8 +522,10 @@ function renderMbo(index,z=state()){
 }
 window.sfRenderGroupSimulation=renderMbo;
 // A month, schedule or upload may emit several events before the next paint.
-let pendingFrame=false;
-function queueView(){
+const SKU=1,PROJECT=2,GROUPS=4,FULL=SKU|PROJECT|GROUPS;
+let pendingFrame=false,dirty=0;
+function queueView(parts=FULL){
+ dirty|=typeof parts==='number'?parts:FULL;
  if(pendingFrame)return;
  pendingFrame=true;
  requestAnimationFrame(()=>{pendingFrame=false;run()});
@@ -491,7 +538,21 @@ function finishTables(){
  busy=true;pendingTables=false;
  try{
   const z=state(),index=salesIndex(z);
-  renderGroup(index);renderSku(index);renderMboSummary(z);renderMbo(index,z);context();
+  const parts=dirty;dirty=0;
+  if(parts&GROUPS){
+   renderGroup(index);context();
+  }else if(parts&PROJECT){
+   // A new product selection changes the highlight and detail panels, not the totals.
+   for(const row of $('#groupTable')?.querySelectorAll?.('tr[data-v61-group]')||[]){
+    const selected=row.dataset.v61Group===selectedProductGroup;
+    if(row.classList.contains('sf-selected-product')===selected)continue;
+    row.classList.toggle('sf-selected-product',selected);
+    row.querySelector('.sf-product-drill')?.setAttribute('aria-pressed',String(selected));
+   }
+   refreshGroupForecastItems();
+  }
+  if(parts&SKU)renderSku(index);
+  if(parts&PROJECT){renderMboSummary(z);renderMbo(index,z)}
   window.dispatchEvent(new Event('sf-tables-ready'));
  }finally{busy=false}
 }
@@ -504,12 +565,12 @@ function run(){
   requestIdleCallback(finishTables,{timeout:240});
  }else finishTables();
 }
-document.addEventListener('click',e=>{const clear=e.target.closest('[data-sf-clear-product]');if(clear){e.preventDefault();syncProductSelection('','clear');queueView();return}const b=e.target.closest('#v51CompareTable [data-sku-v115-fold]');if(b){e.preventDefault();e.stopPropagation();const t=$('#v51CompareTable'),id=b.dataset.skuV115Fold,collapsed=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',String(!collapsed));b.textContent=collapsed?'▸':'▾';const folds=new Map([...t.querySelectorAll('[data-sku-v115-fold]')].map(x=>[x.dataset.skuV115Fold,x.getAttribute('aria-expanded')==='true']));t.querySelectorAll('tr[data-sku-v121-ancestors]').forEach(x=>{x.hidden=x.dataset.skuV121Ancestors.split(' ').some(parent=>!folds.get(parent))});return}const gh=e.target.closest('#groupTable th[data-v61]');if(gh){e.preventDefault();e.stopPropagation();const k=gh.dataset.v61;if(gSort===k)gDir=gDir==='asc'?'desc':'asc';else{gSort=k;gDir=k==='name'?'asc':'desc'}renderGroup();return}const sh=e.target.closest('#v51CompareTable th[data-v61]');if(sh){const k=sh.dataset.v61;if(cSort===k)cDir=cDir==='asc'?'desc':'asc';else{cSort=k;cDir=k==='name'?'asc':'desc'}renderSku();return}const mh=e.target.closest('#groupTargetTable th[data-v61]');if(mh){const k=mh.dataset.v61;if(mSort===k)mDir=mDir==='asc'?'desc':'asc';else{mSort=k;mDir=k==='name'?'asc':'desc'}renderMbo();return}const gr=e.target.closest('#groupTable [data-v61-group]');if(gr){syncProductSelection(gr.dataset.v61Group||'','row');queueView()}},true);
+document.addEventListener('click',e=>{const clear=e.target.closest('[data-sf-clear-product]');if(clear){e.preventDefault();syncProductSelection('','clear');queueView(SKU|PROJECT);return}const b=e.target.closest('#v51CompareTable [data-sku-v115-fold]');if(b){e.preventDefault();e.stopPropagation();const t=$('#v51CompareTable'),id=b.dataset.skuV115Fold,collapsed=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',String(!collapsed));b.textContent=collapsed?'▸':'▾';const folds=new Map([...t.querySelectorAll('[data-sku-v115-fold]')].map(x=>[x.dataset.skuV115Fold,x.getAttribute('aria-expanded')==='true']));t.querySelectorAll('tr[data-sku-v121-ancestors]').forEach(x=>{x.hidden=x.dataset.skuV121Ancestors.split(' ').some(parent=>!folds.get(parent))});return}const gh=e.target.closest('#groupTable th[data-v61]');if(gh){e.preventDefault();e.stopPropagation();const k=gh.dataset.v61;if(gSort===k)gDir=gDir==='asc'?'desc':'asc';else{gSort=k;gDir=k==='name'?'asc':'desc'}renderGroup();return}const sh=e.target.closest('#v51CompareTable th[data-v61]');if(sh){const k=sh.dataset.v61;if(cSort===k)cDir=cDir==='asc'?'desc':'asc';else{cSort=k;cDir=k==='name'?'asc':'desc'}renderSku();return}const mh=e.target.closest('#groupTargetTable th[data-v61]');if(mh){const k=mh.dataset.v61;if(mSort===k)mDir=mDir==='asc'?'desc':'asc';else{mSort=k;mDir=k==='name'?'asc':'desc'}renderMbo();return}const gr=e.target.closest('#groupTable [data-v61-group]');if(gr){syncProductSelection(gr.dataset.v61Group||'','row');queueView(SKU|PROJECT)}},true);
 document.addEventListener('input',e=>{if(e.target?.id==='groupMbo'){clearTimeout(inputTm);inputTm=setTimeout(saveMbo,220)}},true);
-document.addEventListener('change',e=>{const id=e.target?.id;if(id==='month'){clearTimeout(inputTm);restoreProductSelection('month');queueView()}else if(id==='groupTarget'||id==='v51Group'){if(syncingProductSelection)return;syncProductSelection(e.target.value,id);queueView()}else if(id==='v51Vendor'){queueView()}},true);
+document.addEventListener('change',e=>{const id=e.target?.id;if(id==='month'){clearTimeout(inputTm);restoreProductSelection('month');queueView()}else if(id==='groupTarget'||id==='v51Group'){if(syncingProductSelection)return;syncProductSelection(e.target.value,id);queueView(SKU|PROJECT)}else if(id==='v51Vendor'){queueView(SKU)}},true);
 document.addEventListener('blur',e=>{if(e.target?.id==='groupMbo'){let v=String(e.target.value||'').trim().replace(',','.');if(/^\d+\.$/.test(v))e.target.value=v.slice(0,-1);saveMbo()}},true);
 window.addEventListener('sf-vendor-close-change',queueView);window.addEventListener('sf-data-refreshed',()=>{indexCache=null;restoreProductSelection('refresh');queueView()});
-window.addEventListener('sf-vendor-scope-change',e=>{upperVendor=e.detail?.vendor||'';window.__SF_UPPER_VENDOR=upperVendor;syncSkuVendor(upperVendor);queueView()});
+window.addEventListener('sf-vendor-scope-change',e=>{upperVendor=e.detail?.vendor||'';window.__SF_UPPER_VENDOR=upperVendor;syncSkuVendor(upperVendor);queueView(GROUPS|SKU)});
 window.addEventListener('sf-detail-shell-ready',()=>{restoreProductSelection();syncSkuVendor($('#v51Vendor')?.value||'');queueView()});
 queueView();window.__SF_V61_READY=true;window.__SF_V73_READY=true;window.dispatchEvent(new Event('sf-v61-ready'));
 })();
