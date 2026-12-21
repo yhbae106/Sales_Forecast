@@ -20,6 +20,15 @@ const destinations=[
   ['mbo','제품군 MBO',()=>panel('#groupTargetTable')],
   ['sku','3단계 SKU',()=>panel('#v51CompareTable')]
 ];
+// Icons share the accessible names of the existing section buttons.
+const navIcon={
+ overview:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ radar:'M2 13h5l3-9 4 16 3-10 2 3h3',
+ vendor:'M4 21V4h10v17M14 10h6v11M2 21h20M8 8h2m-2 4h2m-2 4h2',
+ group:'m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5',
+ mbo:'M20 14a8.5 8.5 0 1 1-10-10M16 12a4 4 0 1 1-4-4M12 12l9-9m-5 0v5h5',
+ sku:'M3 4v16M7 4v16M11 4v16M13 4v16M17 4v16M21 4v16'
+};
 const shortName={overview:'요약',radar:'전망',vendor:'업체',group:'제품군',mbo:'MBO',sku:'SKU'};
 let activeSection='';
 const inView=new Map();
@@ -41,7 +50,7 @@ if(track)document.addEventListener('scrollend',updateSection);
 function navigation(){
   const cards=$('#cards');if(!cards)return;let nav=$('#sfSectionNav');
   if(!nav){nav=document.createElement('nav');nav.id='sfSectionNav';nav.className='sf-section-nav';nav.setAttribute('aria-label','대시보드 구역 바로가기');const label=document.createElement('span');label.className='sf-nav-label';label.textContent='바로가기';nav.appendChild(label);for(const[key,text]of destinations){const b=document.createElement('button');b.type='button';b.dataset.sfJump=key;b.setAttribute('aria-label',text);b.setAttribute('aria-current',String(key==='overview'));
- b.innerHTML='<span class="sf-nav-long">'+text+'</span><span class="sf-nav-short">'+shortName[key]+'</span>';nav.appendChild(b)}($('#sfOverviewHead')||cards).insertAdjacentElement('beforebegin',nav)}
+ b.innerHTML='<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+navIcon[key]+'"/></svg><span class="sf-nav-long">'+text+'</span><span class="sf-nav-short">'+shortName[key]+'</span>';nav.appendChild(b)}($('#sfOverviewHead')||cards).insertAdjacentElement('beforebegin',nav)}
   for(const[key,,resolve]of destinations){const target=resolve(),button=nav.querySelector('[data-sf-jump="'+key+'"]');if(button)button.hidden=!target;if(target){track?.observe(target);target.classList.add('sf-jump-target');target.setAttribute('tabindex','-1')}}
 }
 function applyGroupSearch(){

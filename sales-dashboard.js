@@ -1682,6 +1682,15 @@ const destinations=[
   ['mbo','제품군 MBO',()=>panel('#groupTargetTable')],
   ['sku','3단계 SKU',()=>panel('#v51CompareTable')]
 ];
+// Icons share the accessible names of the existing section buttons.
+const navIcon={
+ overview:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ radar:'M2 13h5l3-9 4 16 3-10 2 3h3',
+ vendor:'M4 21V4h10v17M14 10h6v11M2 21h20M8 8h2m-2 4h2m-2 4h2',
+ group:'m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5',
+ mbo:'M20 14a8.5 8.5 0 1 1-10-10M16 12a4 4 0 1 1-4-4M12 12l9-9m-5 0v5h5',
+ sku:'M3 4v16M7 4v16M11 4v16M13 4v16M17 4v16M21 4v16'
+};
 const shortName={overview:'요약',radar:'전망',vendor:'업체',group:'제품군',mbo:'MBO',sku:'SKU'};
 let activeSection='';
 const inView=new Map();
@@ -1703,7 +1712,7 @@ if(track)document.addEventListener('scrollend',updateSection);
 function navigation(){
   const cards=$('#cards');if(!cards)return;let nav=$('#sfSectionNav');
   if(!nav){nav=document.createElement('nav');nav.id='sfSectionNav';nav.className='sf-section-nav';nav.setAttribute('aria-label','대시보드 구역 바로가기');const label=document.createElement('span');label.className='sf-nav-label';label.textContent='바로가기';nav.appendChild(label);for(const[key,text]of destinations){const b=document.createElement('button');b.type='button';b.dataset.sfJump=key;b.setAttribute('aria-label',text);b.setAttribute('aria-current',String(key==='overview'));
- b.innerHTML='<span class="sf-nav-long">'+text+'</span><span class="sf-nav-short">'+shortName[key]+'</span>';nav.appendChild(b)}($('#sfOverviewHead')||cards).insertAdjacentElement('beforebegin',nav)}
+ b.innerHTML='<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+navIcon[key]+'"/></svg><span class="sf-nav-long">'+text+'</span><span class="sf-nav-short">'+shortName[key]+'</span>';nav.appendChild(b)}($('#sfOverviewHead')||cards).insertAdjacentElement('beforebegin',nav)}
   for(const[key,,resolve]of destinations){const target=resolve(),button=nav.querySelector('[data-sf-jump="'+key+'"]');if(button)button.hidden=!target;if(target){track?.observe(target);target.classList.add('sf-jump-target');target.setAttribute('tabindex','-1')}}
 }
 function applyGroupSearch(){
@@ -2573,32 +2582,33 @@ queueView();window.__SF_V61_READY=true;window.__SF_V73_READY=true;window.dispatc
       const scale = (bottom - top) / (ceiling - floor), y = v => top + (ceiling - v) * scale;
       const xy = (i, v) => x(i).toFixed(2) + ',' + y(v).toFixed(2);
       const poly = arr => arr.slice(0, n).map((p, i) => xy(i, p.total)).join(' ');
-      let svg = '<defs><linearGradient id="bookedFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#32d5ba" stop-opacity=".27"/><stop offset="1" stop-color="#32d5ba" stop-opacity=".015"/></linearGradient></defs>';
+      let svg = '<defs><linearGradient id="bookedFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#49d7b4" stop-opacity=".27"/><stop offset="1" stop-color="#49d7b4" stop-opacity=".015"/></linearGradient></defs>';
       for (let value = floor; value <= ceiling + .001; value += tick) {
-        svg += '<line x1="'+left+'" y1="'+y(value)+'" x2="'+right+'" y2="'+y(value)+'" stroke="#2a3d52"/>' +
+        svg += '<line x1="'+left+'" y1="'+y(value)+'" x2="'+right+'" y2="'+y(value)+'" stroke="#343541"/>' +
           '<text x="'+(left-7)+'" y="'+(y(value)+4)+'" text-anchor="end">'+Number((value/1e8).toFixed(2))+'</text>';
       }
       const ticks = small ? [1, 8, 15, 22, n] : [1, 5, 10, 15, 20, 25, n];
       for (const day of ticks) svg += '<text x="'+x(day-1)+'" y="'+(h-6)+'" text-anchor="middle">'+day+'일</text>';
       if (a.mbo > 0) {
-        svg += '<path d="M'+xy(0,a.mbo)+' H'+right+'" stroke="#f5bc59" stroke-dasharray="6 5" fill="none"/>' +
+        svg += '<path d="M'+xy(0,a.mbo)+' H'+right+'" stroke="#e8bb73" stroke-dasharray="6 5" fill="none"/>' +
           '<text x="'+left+'" y="'+(y(a.mbo)-7)+'" class="sf-target-label">MBO '+amount(a.mbo)+'</text>';
       }
-      svg += '<polyline points="'+poly(prev)+'" fill="none" stroke="#8397ba" stroke-width="1.8" stroke-linejoin="round"/>' +
+      svg += '<polyline points="'+poly(prev)+'" fill="none" stroke="#9296ab" stroke-width="1.8" stroke-linejoin="round"/>' +
         '<polygon points="'+xy(0,0)+' '+poly(actual)+' '+xy(m,0)+'" fill="url(#bookedFill)"/>' +
-        '<polyline points="'+poly(actual)+'" fill="none" stroke="#46e1c0" stroke-width="3" stroke-linejoin="round"/>';
+        '<polyline points="'+poly(actual)+'" fill="none" stroke="#58dfbe" stroke-width="3" stroke-linejoin="round"/>';
       if (forecast) {
         const labelY = y(a.forecast) + (y(a.forecast) < top + 5 || (a.mbo > a.forecast && y(a.forecast)-y(a.mbo)<24) ? 18 : -10);
-        svg += '<path d="M'+xy(m,a.current)+' L'+xy(last,a.forecast)+'" fill="none" stroke="#68b8ff" stroke-dasharray="6 5" stroke-width="2.5"/>' +
-          '<circle cx="'+right+'" cy="'+y(a.forecast)+'" r="5" fill="#12253c" stroke="#79c7ff" stroke-width="2.5"/>' +
+        svg += '<path d="M'+xy(m,a.current)+' L'+xy(last,a.forecast)+'" fill="none" stroke="#a4a6ff" stroke-dasharray="6 5" stroke-width="2.5"/>' +
+          '<circle cx="'+right+'" cy="'+y(a.forecast)+'" r="5" fill="#24253d" stroke="#b8baff" stroke-width="2.5"/>' +
           '<text text-anchor="end" x="'+(right+9)+'" y="'+labelY+'" class="sf-end-label">예상 '+amount(a.forecast)+'</text>';
       }
       const tight = forecast && last-m < (small ? 9 : 4);
-      const dy = y(a.current)<top+6 || (m < 5 && Math.abs(y(a.current)-y(a.mbo))<30) ? 20 : -12;
+      const below = y(a.current)<top+6 || (a.mbo > 0 && Math.abs(y(a.current)-y(a.mbo))<24);
+      const dy = below && y(a.current)+22 < bottom ? 21 : -14;
       svg += '<circle cx="'+x(m)+'" cy="'+y(a.current)+'" r="4" fill="#48e3be"/>' +
-        (tight ? '' : '<text x="'+x(m)+'" y="'+(y(a.current)+dy)+'" text-anchor="middle" class="sf-now-label">'+amount(a.current)+'</text>') +
+        (tight ? '' : '<text x="'+Math.max(left+16,Math.min(right-16,x(m)))+'" y="'+(y(a.current)+dy)+'" text-anchor="middle" class="sf-now-label">'+amount(a.current)+'</text>') +
         '<g class="sf-cursor" data-left="'+left+'" data-step="'+((right-left)/last)+'" data-zero="'+y(0)+'" data-scale="'+scale+'">' +
-        '<path d="M0 '+(top-3)+' V'+bottom+'" stroke="#79e8d3" stroke-dasharray="3 4" opacity=".65"/><circle r="5" fill="#102737" stroke="#53e7c8" stroke-width="3"/></g>';
+        '<path d="M0 '+(top-3)+' V'+bottom+'" stroke="#79e8d3" stroke-dasharray="3 4" opacity=".65"/><circle r="5" fill="#181a24" stroke="#53e7c8" stroke-width="3"/></g>';
       chart.innerHTML = '<svg width="100%" height="'+h+'" viewBox="0 0 '+w+' '+h+'" aria-hidden="true">'+svg+'</svg>';
       select(selected);
     }
@@ -2637,6 +2647,21 @@ queueView();window.__SF_V61_READY=true;window.__SF_V73_READY=true;window.dispatc
       '<span>'+dateText(s.cut)+' <b>'+pct(s.progress)+'</b></span>').join('')+'</div><p>각 비교일의 실적을 해당 월 최종 매출로 나눈 값입니다. 주문 시점이나 반품에 따라 실제 마감과 차이가 날 수 있습니다.</p>' : '');
   }
 
+  // A shared scale keeps both marks visible even when the forecast exceeds MBO.
+  function goalScale(a) {
+    if (!(a.mbo > 0) || ![a.current, a.forecast, a.mbo].every(Number.isFinite) ||
+        a.current < 0 || a.forecast < 0 || a.finalized) return '';
+    const max = Math.max(a.current, a.forecast, a.mbo);
+    const mark = (label, key, value) => '<span class="sf-mark-'+key+'">'+label+' <b>'+pct(value/a.mbo)+'</b></span>';
+    return '<div class="sf-goal-scale" role="group" aria-label="월 MBO 대비 달성률">'+
+      '<div class="sf-scale-track" aria-hidden="true">'+
+      '<i class="sf-booked" style="width:'+100*a.current/max+'%"></i>'+
+      '<i class="sf-target" style="left:'+100*a.mbo/max+'%"></i>'+
+      '<i class="sf-projected" style="left:'+100*a.forecast/max+'%"></i></div>'+
+      '<div class="sf-scale-labels">'+mark('현재','booked',a.current)+mark('예상','projected',a.forecast)+
+      '<span class="sf-mark-target">목표 <b>100%</b></span></div></div>';
+  }
+
   function summary(a, index, schedule, monthly, kpis) {
     const next = (schedule || []).map((date,i) => [date,i+1]).find(([date]) => date && date >= a.last);
     const final = a.finalized, remaining = a.remainingBiz;
@@ -2661,7 +2686,7 @@ queueView();window.__SF_V61_READY=true;window.__SF_V73_READY=true;window.dispatc
       '<div id="sfMonthly" hidden>'+monthly+'</div></div>' +
       '<aside class="sf-action"><header><h4>'+(final?'마감 결과':'목표 달성까지')+'</h4><span>'+status+'</span></header>'+
       '<div class="sf-callout '+tone+'"><span>'+(final?'월 목표 대비':'예상 마감 기준')+'</span><strong>'+comparison+'</strong></div>'+
-      '<dl>'+(!final && remaining ? row('목표 달성에 필요한 일평균',a.mbo ? money(a.needDaily,2) : '—')+row('예상 잔여 매출 일평균',money(daily,2)) : row('월 MBO',a.mbo ? money(a.mbo,2) : '—')+row('목표 달성률',pct(a.forecastRate)))+
+      goalScale(a)+'<dl>'+(!final && remaining ? row('목표 달성에 필요한 일평균',a.mbo ? money(a.needDaily,2) : '—')+row('예상 잔여 매출 일평균',money(daily,2)) : row('월 MBO',a.mbo ? money(a.mbo,2) : '—')+row('목표 달성률',pct(a.forecastRate)))+
       row('최근 '+a.recent3Months.length+'개월 마감 평균',money(a.recent3CloseAvg,2))+
       (!final&&next?row(next[1]+'차 수금내역서 발행',dateText(next[0])+(next[0]===a.last?' · 기준일':'')):'')+
       '</dl><p>'+detail+(!final && a.boundary.early ? ' 월초 3영업일은 주문 시점에 따라 예측 변동이 큽니다.' : '')+'</p></aside></div>'+
@@ -2921,7 +2946,36 @@ schedule();
 ;
 /* work-hub-link.js */
 /* MY HUB navigation. No access to business data or storage. */
-(()=>{'use strict';if(window.self!==window.top||document.getElementById('my-work-hub-navigation'))return;const host=document.createElement('div');host.id='my-work-hub-navigation';const root=host.attachShadow({mode:'open'});root.innerHTML='<style>:host{display:block}nav{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 20px;background:#12243b;color:#c6d5eb;font:12px/1.5 system-ui,sans-serif;border-bottom:1px solid #2a405c}a{display:inline-flex;align-items:center;gap:7px;color:#fff;text-decoration:none;font-weight:700;padding:4px 10px;border-radius:6px;background:#294b77}a:hover{background:#356396}span{font-size:11px;color:#9fb2cc}@media print{:host{display:none}}@media(max-width:500px){span{display:none}}</style><nav aria-label="통합 업무 허브"><a href="https://yhbae106.github.io/Sales_Forecast/my-hub/">▦ MY HUB · 나의 업무 관리</a><span>매출 · 유통 · 수금 업무를 한곳에서</span></nav>';document.body.prepend(host);})();
+(() => {
+  'use strict';
+  if (window.self !== window.top || document.getElementById('my-work-hub-navigation')) return;
+  const host = document.createElement('div');
+  host.id = 'my-work-hub-navigation';
+  const root = host.attachShadow({mode:'open'});
+  root.innerHTML = `
+    <style>
+      :host{display:block;background:#121319;border-bottom:1px solid #2a2b35}
+      nav,a{display:flex;align-items:center}
+      nav{box-sizing:border-box;margin:auto;max-width:1560px;gap:14px;padding:0 clamp(16px,2.7vw,42px);
+          font:550 13px/1.4 system-ui,sans-serif;color:#d9d9e6;height:46px}
+      a{gap:9px;min-height:40px;color:#f5f5fa;font:700 13px system-ui,sans-serif;text-decoration:none;letter-spacing:.03em}
+      a:hover{color:#b2baff}a:focus-visible{outline:2px solid #acb5ff}
+      span{font-size:12px;font-weight:500;color:#bcbcc9;letter-spacing:0}
+      @media(max-width:650px){nav{padding:0 13px;height:42px}span{display:none}}
+      @media print{:host{display:none}}
+    </style>
+    <nav aria-label="통합 업무 허브">
+      <a href="https://yhbae106.github.io/Sales_Forecast/my-hub/" aria-label="MY HUB · 나의 업무 관리">
+        <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect width="24" height="24" rx="7" fill="#727ff4"/>
+          <path d="M6.5 16v-5M12 16V6M17.5 16V9" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>MY HUB<span>나의 업무 관리</span>
+      </a>
+      <svg width="7" height="14" viewBox="0 0 7 14" aria-hidden="true"><path d="m1 2 5 5-5 5" fill="none" stroke="#818198" stroke-width="1.5"/></svg>
+      매출 마감
+    </nav>`;
+  document.body.prepend(host);
+})();
 
 ;
 })();
