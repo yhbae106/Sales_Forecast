@@ -61,32 +61,33 @@
       const scale = (bottom - top) / (ceiling - floor), y = v => top + (ceiling - v) * scale;
       const xy = (i, v) => x(i).toFixed(2) + ',' + y(v).toFixed(2);
       const poly = arr => arr.slice(0, n).map((p, i) => xy(i, p.total)).join(' ');
-      let svg = '<defs><linearGradient id="bookedFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#32d5ba" stop-opacity=".27"/><stop offset="1" stop-color="#32d5ba" stop-opacity=".015"/></linearGradient></defs>';
+      let svg = '<defs><linearGradient id="bookedFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#49d7b4" stop-opacity=".27"/><stop offset="1" stop-color="#49d7b4" stop-opacity=".015"/></linearGradient></defs>';
       for (let value = floor; value <= ceiling + .001; value += tick) {
-        svg += '<line x1="'+left+'" y1="'+y(value)+'" x2="'+right+'" y2="'+y(value)+'" stroke="#2a3d52"/>' +
+        svg += '<line x1="'+left+'" y1="'+y(value)+'" x2="'+right+'" y2="'+y(value)+'" stroke="#343541"/>' +
           '<text x="'+(left-7)+'" y="'+(y(value)+4)+'" text-anchor="end">'+Number((value/1e8).toFixed(2))+'</text>';
       }
       const ticks = small ? [1, 8, 15, 22, n] : [1, 5, 10, 15, 20, 25, n];
       for (const day of ticks) svg += '<text x="'+x(day-1)+'" y="'+(h-6)+'" text-anchor="middle">'+day+'일</text>';
       if (a.mbo > 0) {
-        svg += '<path d="M'+xy(0,a.mbo)+' H'+right+'" stroke="#f5bc59" stroke-dasharray="6 5" fill="none"/>' +
+        svg += '<path d="M'+xy(0,a.mbo)+' H'+right+'" stroke="#e8bb73" stroke-dasharray="6 5" fill="none"/>' +
           '<text x="'+left+'" y="'+(y(a.mbo)-7)+'" class="sf-target-label">MBO '+amount(a.mbo)+'</text>';
       }
-      svg += '<polyline points="'+poly(prev)+'" fill="none" stroke="#8397ba" stroke-width="1.8" stroke-linejoin="round"/>' +
+      svg += '<polyline points="'+poly(prev)+'" fill="none" stroke="#9296ab" stroke-width="1.8" stroke-linejoin="round"/>' +
         '<polygon points="'+xy(0,0)+' '+poly(actual)+' '+xy(m,0)+'" fill="url(#bookedFill)"/>' +
-        '<polyline points="'+poly(actual)+'" fill="none" stroke="#46e1c0" stroke-width="3" stroke-linejoin="round"/>';
+        '<polyline points="'+poly(actual)+'" fill="none" stroke="#58dfbe" stroke-width="3" stroke-linejoin="round"/>';
       if (forecast) {
         const labelY = y(a.forecast) + (y(a.forecast) < top + 5 || (a.mbo > a.forecast && y(a.forecast)-y(a.mbo)<24) ? 18 : -10);
-        svg += '<path d="M'+xy(m,a.current)+' L'+xy(last,a.forecast)+'" fill="none" stroke="#68b8ff" stroke-dasharray="6 5" stroke-width="2.5"/>' +
-          '<circle cx="'+right+'" cy="'+y(a.forecast)+'" r="5" fill="#12253c" stroke="#79c7ff" stroke-width="2.5"/>' +
+        svg += '<path d="M'+xy(m,a.current)+' L'+xy(last,a.forecast)+'" fill="none" stroke="#a4a6ff" stroke-dasharray="6 5" stroke-width="2.5"/>' +
+          '<circle cx="'+right+'" cy="'+y(a.forecast)+'" r="5" fill="#24253d" stroke="#b8baff" stroke-width="2.5"/>' +
           '<text text-anchor="end" x="'+(right+9)+'" y="'+labelY+'" class="sf-end-label">예상 '+amount(a.forecast)+'</text>';
       }
       const tight = forecast && last-m < (small ? 9 : 4);
-      const dy = y(a.current)<top+6 || (m < 5 && Math.abs(y(a.current)-y(a.mbo))<30) ? 20 : -12;
+      const below = y(a.current)<top+6 || (a.mbo > 0 && Math.abs(y(a.current)-y(a.mbo))<24);
+      const dy = below && y(a.current)+22 < bottom ? 21 : -14;
       svg += '<circle cx="'+x(m)+'" cy="'+y(a.current)+'" r="4" fill="#48e3be"/>' +
-        (tight ? '' : '<text x="'+x(m)+'" y="'+(y(a.current)+dy)+'" text-anchor="middle" class="sf-now-label">'+amount(a.current)+'</text>') +
+        (tight ? '' : '<text x="'+Math.max(left+16,Math.min(right-16,x(m)))+'" y="'+(y(a.current)+dy)+'" text-anchor="middle" class="sf-now-label">'+amount(a.current)+'</text>') +
         '<g class="sf-cursor" data-left="'+left+'" data-step="'+((right-left)/last)+'" data-zero="'+y(0)+'" data-scale="'+scale+'">' +
-        '<path d="M0 '+(top-3)+' V'+bottom+'" stroke="#79e8d3" stroke-dasharray="3 4" opacity=".65"/><circle r="5" fill="#102737" stroke="#53e7c8" stroke-width="3"/></g>';
+        '<path d="M0 '+(top-3)+' V'+bottom+'" stroke="#79e8d3" stroke-dasharray="3 4" opacity=".65"/><circle r="5" fill="#181a24" stroke="#53e7c8" stroke-width="3"/></g>';
       chart.innerHTML = '<svg width="100%" height="'+h+'" viewBox="0 0 '+w+' '+h+'" aria-hidden="true">'+svg+'</svg>';
       select(selected);
     }
@@ -125,6 +126,21 @@
       '<span>'+dateText(s.cut)+' <b>'+pct(s.progress)+'</b></span>').join('')+'</div><p>각 비교일의 실적을 해당 월 최종 매출로 나눈 값입니다. 주문 시점이나 반품에 따라 실제 마감과 차이가 날 수 있습니다.</p>' : '');
   }
 
+  // A shared scale keeps both marks visible even when the forecast exceeds MBO.
+  function goalScale(a) {
+    if (!(a.mbo > 0) || ![a.current, a.forecast, a.mbo].every(Number.isFinite) ||
+        a.current < 0 || a.forecast < 0 || a.finalized) return '';
+    const max = Math.max(a.current, a.forecast, a.mbo);
+    const mark = (label, key, value) => '<span class="sf-mark-'+key+'">'+label+' <b>'+pct(value/a.mbo)+'</b></span>';
+    return '<div class="sf-goal-scale" role="group" aria-label="월 MBO 대비 달성률">'+
+      '<div class="sf-scale-track" aria-hidden="true">'+
+      '<i class="sf-booked" style="width:'+100*a.current/max+'%"></i>'+
+      '<i class="sf-target" style="left:'+100*a.mbo/max+'%"></i>'+
+      '<i class="sf-projected" style="left:'+100*a.forecast/max+'%"></i></div>'+
+      '<div class="sf-scale-labels">'+mark('현재','booked',a.current)+mark('예상','projected',a.forecast)+
+      '<span class="sf-mark-target">목표 <b>100%</b></span></div></div>';
+  }
+
   function summary(a, index, schedule, monthly, kpis) {
     const next = (schedule || []).map((date,i) => [date,i+1]).find(([date]) => date && date >= a.last);
     const final = a.finalized, remaining = a.remainingBiz;
@@ -149,7 +165,7 @@
       '<div id="sfMonthly" hidden>'+monthly+'</div></div>' +
       '<aside class="sf-action"><header><h4>'+(final?'마감 결과':'목표 달성까지')+'</h4><span>'+status+'</span></header>'+
       '<div class="sf-callout '+tone+'"><span>'+(final?'월 목표 대비':'예상 마감 기준')+'</span><strong>'+comparison+'</strong></div>'+
-      '<dl>'+(!final && remaining ? row('목표 달성에 필요한 일평균',a.mbo ? money(a.needDaily,2) : '—')+row('예상 잔여 매출 일평균',money(daily,2)) : row('월 MBO',a.mbo ? money(a.mbo,2) : '—')+row('목표 달성률',pct(a.forecastRate)))+
+      goalScale(a)+'<dl>'+(!final && remaining ? row('목표 달성에 필요한 일평균',a.mbo ? money(a.needDaily,2) : '—')+row('예상 잔여 매출 일평균',money(daily,2)) : row('월 MBO',a.mbo ? money(a.mbo,2) : '—')+row('목표 달성률',pct(a.forecastRate)))+
       row('최근 '+a.recent3Months.length+'개월 마감 평균',money(a.recent3CloseAvg,2))+
       (!final&&next?row(next[1]+'차 수금내역서 발행',dateText(next[0])+(next[0]===a.last?' · 기준일':'')):'')+
       '</dl><p>'+detail+(!final && a.boundary.early ? ' 월초 3영업일은 주문 시점에 따라 예측 변동이 큽니다.' : '')+'</p></aside></div>'+

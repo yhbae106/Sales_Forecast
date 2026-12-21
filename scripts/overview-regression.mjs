@@ -27,6 +27,22 @@ assert.equal(storage.salesSnapshot().up[0].a,4);
 storage.removeItem(key);
 assert.equal(storage.salesSnapshot().up,undefined);
 
+// Check a scale that expands above MBO without changing the underlying amounts.
+const goalOverview = overrides => window.SFClosing.summary({
+  mbo:100e8,current:60e8,forecast:120e8,remainingBiz:3,needDaily:40e8/3,
+  boundary:{progressForGoal:.5,goal:50e8,paceRate:1.2},hist:['2026-10'],
+  recent3Months:[],recent3CloseAvg:90e8,forecastRate:1.2,...overrides
+},null,[],'','');
+const over = goalOverview({});
+assert.match(over,/class="sf-booked" style="width:50%"/);
+assert.match(over,/class="sf-projected" style="left:100%"/);
+assert.match(over,/class="sf-target" style="left:83\.33/);
+assert.match(over,/예상 <b>120\.0%/);
+assert.match(goalOverview({forecast:95e8}),/class="sf-projected" style="left:95%"/);
+for (const state of [{finalized:true},{mbo:0},{current:-1},{forecast:NaN}]) {
+  assert.doesNotMatch(goalOverview(state),/sf-goal-scale/);
+}
+
 const history = {'2024-02-01':20,'2024-02-03':-6,'2024-02-04':1000};
 const series = window.SFClosing.series;
 assert.deepEqual(Array.from(series('2024-02','2024-02-03',history),r=>r.total),[20,20,14]);
