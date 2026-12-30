@@ -20,9 +20,10 @@ function data(settings){
  if(dataCache&&dataCache.seed===seed&&dataCache.uploads===uploads)return dataCache;
  if(window.sfSalesIndex){
   const index=window.sfSalesIndex(seed,uploads),vendor={};
-  for(const [month,rows] of index.byMonth)vendor[month]=sameDateMap(rows,null);
+  const source=index.vendorDays||index.byMonth;
+  for(const [month,rows] of source)vendor[month]=sameDateMap(rows,null);
   paceCache=null;
-  return dataCache={seed,uploads,vendor,byMonth:Object.fromEntries(index.byMonth),last:index.last,months:index.months};
+  return dataCache={seed,uploads,vendor,byMonth:Object.fromEntries(source),last:index.last,months:index.months};
  }
  const replaced=new Set(uploads.map(r=>r.d||r.date));
  const byMonth={},vendor={},last={};
@@ -63,7 +64,7 @@ function paceContext(cur,hist,settings=state(),d=data(settings)){
  const recent=d.recentPace||=new Map();
  if(recent.has(sig)){paceSig=sig;return paceCache=recent.get(sig)}
  const currentBiz=biz(cur),elapsed=currentBiz.filter(x=>x<=asOf).length,cuts={},aligned={};
- if(asOf&&hist.length&&elapsed>0){const ph=phase(cur,asOf,bounds(cur,hist,sched));for(const m of hist){cuts[m]=equivalent(m,ph,bounds(m,hist,sched));aligned[m]=sameDateMap(d.byMonth[m]||emptyRows,cuts[m])}}
+ if(asOf&&hist.length&&elapsed>0){const ph=phase(cur,asOf,bounds(cur,hist,sched));for(const m of hist){cuts[m]=equivalent(m,ph,bounds(m,hist,sched));aligned[m]=cuts[m]>=d.last[m]?d.vendor[m]:sameDateMap(d.byMonth[m]||emptyRows,cuts[m])}}
  paceCache={month:cur,asOf,last,elapsed,totalBiz:currentBiz.length,cuts,aligned,available:!!(asOf&&hist.length&&elapsed>0)};paceSig=sig;
  if(recent.size>=10)recent.delete(recent.keys().next().value);
  recent.set(sig,paceCache);return paceCache

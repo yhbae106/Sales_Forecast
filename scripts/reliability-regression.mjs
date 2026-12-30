@@ -414,7 +414,8 @@ await test('verified startup copy is visible immediately and deferred writes res
   const key='sales_forecast_v16',close='sales_forecast_vendor_closed_v66';
   const make=()=>{
     const events={},native=storage({[key]:'{}',[close]:'{"old":[]}'});
-    const window={requestAnimationFrame(){},requestIdleCallback(fn){events.idle=fn;},addEventListener(name,fn){events[name]=fn;}};
+    const frames=[];
+    const window={requestAnimationFrame(fn){frames.push(fn)},requestIdleCallback(fn){events.idle=fn;},addEventListener(name,fn){events[name]=fn;}};
     const create=vm.runInNewContext('('+fs.readFileSync(new URL('../dashboard-storage.js',import.meta.url),'utf8')+')',{window,setTimeout(){}});
     const store=create(()=>native),state={up:fixture().uploads};
     assert.equal(store.stageSales(state,{},()=>R.cacheSalesSnapshot(store,state,{},'2026-12-01T00:00:00Z')),true);
@@ -422,6 +423,11 @@ await test('verified startup copy is visible immediately and deferred writes res
     assert.equal(store.getItem(close),'{}');
     assert.equal(native.getItem(key),'{}');
     events['sf-tables-ready']();
+    assert.equal(events.idle,undefined,'Do not serialize before the tables have painted');
+    frames.shift()();
+    assert.equal(events.idle,undefined);
+    frames.shift()();
+    assert.equal(typeof events.idle,'function');
     return {events,native,store,state};
   };
   for(const name of ['pagehide','idle']){
