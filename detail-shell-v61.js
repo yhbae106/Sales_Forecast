@@ -24,10 +24,16 @@ function choices() {
  for(const r of up||[])add(r);
  return optionsIndex={seed,up,groups};
 }
+const byName=new Intl.Collator('ko');
+let lastGroups,groupKey;
 function populateGroups(){
  const m=$('#month')?.value||'',g=$('#v51Group');if(!g)return;
  const old=g.value;
- const gs=[...choices().groups].filter(([,entry])=>entry.first<=m).map(([g])=>g).sort((a,b)=>a.localeCompare(b,'ko'));
+ const opts=choices();
+ const gs=[...opts.groups].filter(([,entry])=>entry.first<=m).map(([g])=>g).sort(byName.compare);
+ const key=JSON.stringify([gs,old&&!gs.includes(old)?old:'']);
+ if(lastGroups===g&&groupKey===key&&g.options.length===gs.length+1)return;
+ lastGroups=g;groupKey=key;
  g.innerHTML='<option value="">전체 제품군</option>'+gs.map(x=>`<option value="${X(x)}">${X(x)}</option>`).join('');
  if(old&&!gs.includes(old)){const option=document.createElement('option');option.value=old;option.textContent=old;g.appendChild(option)}
  if(old)g.value=old;

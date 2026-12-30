@@ -17,8 +17,19 @@ function matchesExpected(shared,expected){if(!expected)return true;const last=la
 function validateShared(shared){return reliability.validateShared(shared)}
 async function readRawShared(){return reliability.requestJson(RAW_API+'?t='+Date.now(),{cache:'no-store',signal:controller.signal})}
 async function readContentsShared(){return reliability.requestJson(CONTENTS_API+'?ref=main&t='+Date.now(),{headers:{Accept:'application/vnd.github.raw+json','X-GitHub-Api-Version':'2022-11-28'},cache:'no-store',signal:controller.signal})}
-function readPublishedShared(){
-  return reliability.requestJson('./shared-data/sales-history.json',{cache:'no-cache',signal:controller.signal});
+async function readPublishedShared(){
+  if (window.sfDecodeSalesFeed) {
+    try {
+      const body=await reliability.requestJson('./shared-data/sales-view-v1.json',
+        {cache:'no-cache',signal:controller.signal},{timeoutMs:7500,fetch:window.__sfFirstSalesFetch});
+      const value=validateShared(window.sfDecodeSalesFeed(body));
+      if(!controller.signal.aborted)return value;
+    } catch(error) {
+      if(controller.signal.aborted)throw error;
+      console.warn('조회 자료를 열 수 없어 원본 매출 파일을 확인합니다.',error.message);
+    }
+  }
+  return validateShared(await reliability.requestJson('./shared-data/sales-history.json',{cache:'no-cache',signal:controller.signal}));
 }
 async function readSharedApi(){
   const expected=expectedShared();let lastError;
@@ -28,7 +39,7 @@ async function readSharedApi(){
   const seen=reliability.cachedSalesRevision(localStorage);
   for(const read of readers){
     try{
-      const shared=validateShared(await read());
+      const shared=read===readPublishedShared?await read():validateShared(await read());
       if(read!==readContentsShared&&seen>0&&!(Date.parse(shared.updatedAt)>=seen))continue;
       if(matchesExpected(shared,expected)){
         if(expected)try{sessionStorage.removeItem(EXPECT_KEY)}catch(e){}

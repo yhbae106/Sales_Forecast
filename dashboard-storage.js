@@ -37,10 +37,16 @@ function createDashboardStorage(getStorage) {
       // Only the verified startup copy is postponed. Reads, edits and page exit
       // flush synchronously. Writes from the upload and settings paths stay immediate.
       window.addEventListener('pagehide',flush,{once:true});
-      const afterPaint = () => window.requestIdleCallback ?
-        window.requestIdleCallback(flush,{timeout:400}) : setTimeout(flush,0);
+      // Serializing a large offline copy must not occupy the first paint.
+      // Even if background tabs do not receive a frame, retain the exit and
+      // timeout paths above and below. Synchronous edits always flush first.
+      const afterPaint = () => window.requestAnimationFrame(()=>window.requestAnimationFrame(()=>{
+        if (!pending) return;
+        if (window.requestIdleCallback) window.requestIdleCallback(flush,{timeout:1800});
+        else setTimeout(flush,150);
+      }));
       window.addEventListener('sf-tables-ready',afterPaint,{once:true});
-      setTimeout(flush,1200);
+      setTimeout(flush,5000);
       return true;
     },
     rememberSales(text, value) {

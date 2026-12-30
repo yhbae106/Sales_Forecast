@@ -54,6 +54,7 @@ function phase(m,date,bnd){const b=biz(m),i=Math.max(0,b.filter(x=>x<=date).leng
 function eq(m,ph,bnd){const b=biz(m),a=bnd[0],c=bnd[1];let i=ph[0]===0?Math.round(a*ph[1]):ph[0]===1?Math.round(a+(c-a)*ph[1]):Math.round(c+(b.length-1-c)*ph[1]);return b[Math.max(0,Math.min(b.length-1,i))]||''}
 function entitiesAt(month,cut){
   if(!month)return{vendors:{},groups:{}};
+  if(month.breakdown)return month.breakdown(cut);
   if(month.entities&&month.entities.cut===cut)return month.entities;
   const recent=month.recentEntities||=new Map();
   if(recent.has(cut))return recent.get(cut);

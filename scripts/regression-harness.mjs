@@ -315,7 +315,7 @@ const gate=deployWorkflow.indexOf('node scripts/regression-harness.mjs');
 if(gate<0||gate>deployWorkflow.indexOf('actions/upload-pages-artifact'))fail('Pages upload must follow a successful data/runtime harness');
 try{await import('./reliability-regression.mjs');ok('production reliability behavioral regressions');}catch(error){fail('reliability regression: '+error.stack);}
 try{await import('./vendor-pace-regression.mjs');ok('vendor date-aligned pace regressions');}catch(error){fail('vendor pace regression: '+error.stack);}
-for(const suite of ['product-selection-regression.mjs','product-forecast-regression.mjs','forecast-backtest.mjs','mbo-display-regression.mjs','navigation-regression.mjs','overview-regression.mjs','kpi-display-regression.mjs','render-data-performance.mjs']){
+for(const suite of ['product-selection-regression.mjs','product-forecast-regression.mjs','forecast-backtest.mjs','mbo-display-regression.mjs','navigation-regression.mjs','overview-regression.mjs','kpi-display-regression.mjs','render-data-performance.mjs','sales-index-regression.mjs']){
   try{await import('./'+suite);ok(suite+' behavioral regressions');}catch(error){fail(suite+': '+error.stack);}
 }
 
@@ -420,5 +420,7 @@ if (!myHubOrder.includes("localStorage.setItem(ORDER_KEY")) fail('MY HUB reorder
 ok('MY HUB drag reorder and persistence harness present');
 
 if (process.exitCode) process.exit(process.exitCode);
+// The Pages job publishes only the files checked above and this lossless view.
+await import('./build-sales-feed.mjs');
 console.log('HARNESS PASS');
 

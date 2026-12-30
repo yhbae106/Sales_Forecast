@@ -100,7 +100,20 @@
   const recent = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
     for (const {target, isIntersecting} of entries) if (isIntersecting) {
       recent.unobserve(target);
-      target.scrollLeft = target.scrollWidth;
+      // On phones, the rightmost comparison columns can push the entire
+      // current month behind a pinned name. Start with name and amount.
+      const current=target.querySelector('th.v39-current-head, th.v61-current-head');
+      if (current && target.clientWidth < 800) {
+        let pinned=0;
+        for(const cell of current.parentElement.cells) {
+          if(cell===current)break;
+          const style=getComputedStyle(cell);
+          if(style.position==='sticky' && style.left!=='auto')
+            pinned=Math.max(pinned,parseFloat(style.left)+cell.offsetWidth);
+        }
+        const offset=current.getBoundingClientRect().left-target.getBoundingClientRect().left;
+        target.scrollLeft += offset-target.clientLeft-pinned;
+      } else target.scrollLeft = target.scrollWidth;
     }
   }, {rootMargin: '320px 0px'});
   function showRecent(box) {

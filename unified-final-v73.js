@@ -128,10 +128,19 @@ function metrics(kind,vendor='',group='',index=salesIndex()){
   cache.delete(key);cache.set(key,hit);
   return copy(hit);
  }
- const byMonth=group?index.byGroup.get(group)?.byMonth:index.byMonth;
+ const subset=!group&&vendor?index.forVendor?.(vendor,KEY):null;
+ const byMonth=group?index.byGroup.get(group)?.byMonth:subset||index.byMonth;
+ const field=kind==='g'?'groups':kind==='m'?'materials':'';
  for(const m of ms){
-  const rows=scope(byMonth?.get(m)||EMPTY_ROWS,vendor);
-  const {totals,aligned}=sumRows(rows,kind,m<selected?pace?.cuts[m]:undefined);
+  const through=m<selected?pace?.cuts[m]:undefined;
+  const shared=!vendor&&!group&&field&&index.radar?.byMonth.get(m)?.breakdown;
+  if(shared){
+   maps[m]=shared()[field];stage[m]=through?shared(through)[field]:{};
+   continue;
+  }
+  const source=byMonth?.get(m)||EMPTY_ROWS;
+  const rows=subset?source:scope(source,vendor);
+  const {totals,aligned}=sumRows(rows,kind,through);
   maps[m]=totals;stage[m]=aligned;
  }
  const names=[...new Set(ms.flatMap(m=>Object.keys(maps[m]||{})))],cm=maps[selected]||{};
@@ -254,9 +263,10 @@ let lastSkuMatrixGroup='';
 function buildSkuMatrix(source,vendor,selected,hist,show,last){
  const skuMap=new Map(),total=Object.create(null),totalAligned=Object.create(null),seenVendors=new Set(),pace=paceFor(hist);
  const add=(o,m,a)=>o[m]=(o[m]||0)+N(a);
- const filtered=scope(source.filter(r=>r.d.slice(0,7)<=selected),vendor);
+ const filtered=scope(source,vendor);
  for(const r of filtered){
-  const sku=String(r.m||'미분류'),v=String(r.v||'미분류'),mo=r.d.slice(0,7);
+  const mo=r.d.slice(0,7);if(mo>selected)continue;
+  const sku=String(r.m||'미분류'),v=String(r.v||'미분류');
   if(!skuMap.has(sku))skuMap.set(sku,{name:sku,month:Object.create(null),aligned:Object.create(null),vendors:new Map()});
   const x=skuMap.get(sku);
   if(!x.vendors.has(v))x.vendors.set(v,{name:v,month:Object.create(null),aligned:Object.create(null)});
@@ -562,7 +572,11 @@ function run(){
  style();pendingTables=true;
  const first=!$('#groupTable')?.tHead;
  if(first&&typeof requestIdleCallback==='function'){
-  requestIdleCallback(finishTables,{timeout:240});
+  // Give the overview a frame of its own. Jump links still flush pending
+  // tables immediately, even if the user selects a section during startup.
+  requestAnimationFrame(()=>{
+   if(pendingTables)requestIdleCallback(finishTables,{timeout:180});
+  });
  }else finishTables();
 }
 document.addEventListener('click',e=>{const clear=e.target.closest('[data-sf-clear-product]');if(clear){e.preventDefault();syncProductSelection('','clear');queueView(SKU|PROJECT);return}const b=e.target.closest('#v51CompareTable [data-sku-v115-fold]');if(b){e.preventDefault();e.stopPropagation();const t=$('#v51CompareTable'),id=b.dataset.skuV115Fold,collapsed=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',String(!collapsed));b.textContent=collapsed?'▸':'▾';const folds=new Map([...t.querySelectorAll('[data-sku-v115-fold]')].map(x=>[x.dataset.skuV115Fold,x.getAttribute('aria-expanded')==='true']));t.querySelectorAll('tr[data-sku-v121-ancestors]').forEach(x=>{x.hidden=x.dataset.skuV121Ancestors.split(' ').some(parent=>!folds.get(parent))});return}const gh=e.target.closest('#groupTable th[data-v61]');if(gh){e.preventDefault();e.stopPropagation();const k=gh.dataset.v61;if(gSort===k)gDir=gDir==='asc'?'desc':'asc';else{gSort=k;gDir=k==='name'?'asc':'desc'}renderGroup();return}const sh=e.target.closest('#v51CompareTable th[data-v61]');if(sh){const k=sh.dataset.v61;if(cSort===k)cDir=cDir==='asc'?'desc':'asc';else{cSort=k;cDir=k==='name'?'asc':'desc'}renderSku();return}const mh=e.target.closest('#groupTargetTable th[data-v61]');if(mh){const k=mh.dataset.v61;if(mSort===k)mDir=mDir==='asc'?'desc':'asc';else{mSort=k;mDir=k==='name'?'asc':'desc'}renderMbo();return}const gr=e.target.closest('#groupTable [data-v61-group]');if(gr){syncProductSelection(gr.dataset.v61Group||'','row');queueView(SKU|PROJECT)}},true);
