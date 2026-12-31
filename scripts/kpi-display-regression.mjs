@@ -160,15 +160,26 @@ test('closing amounts use exactly one decimal without rounding the underlying MB
   }
   assert.equal(f.card('forecast').querySelector('.label').textContent,'마감 실적');
   assert.equal(f.card('forecast').querySelector('.sub').textContent,'목표 대비 0.05억 미만 초과');
-  assert.notEqual(pace.formatRate(amount/mbo),'100.0%');
+  assert.equal(pace.formatRate(amount/mbo),'100.0%');
+  assert.equal(f.card('current').querySelector('.sub').textContent,'월 목표의 100.0%');
+  assert.equal(f.summary().innerHTML.match(/<strong>100\.0%<\/strong>/g)?.length,2);
+});
+test('attainment labels always show one decimal, including near and above target',()=>{
+  const {formatRate}=fixture().window.SFSalesPace;
+  for(const [rate,label] of [[null,'-'],[NaN,'-'],[Infinity,'-'],[0,'0.0%'],[-.0001,'0.0%'],
+    [.9994,'99.9%'],[.99999,'100.0%'],[1,'100.0%'],[1.0000003,'100.0%'],[1.0005,'100.1%'],[1.052,'105.2%']]){
+    assert.equal(formatRate(rate),label);
+  }
 });
 test('unrounded values retain a positive gap even if displayed amounts coincide',()=>{
-  const f=fixture({values:['300.0억','300.0억','99.99%','300.0억','99.99%','300.0억','99.99%','0.0억']});
+  const f=fixture({values:['300.0억','300.0억','100.0%','300.0억','—','300.0억','100.0%','0.0억']});
   f.window.__SF_FORECAST_V81={month:'2026-10',mbo:300e8,goal:300e8,effectiveCurrent:299.98e8,forecast:299.98e8};
   f.mutate();f.flush();
   assert.equal(f.value('mboGap'),'<0.05억');
   assert.equal(f.value('paceGap'),'<0.05억');
   assert.equal(f.card('current').querySelector('.value').title,'29,998,000,000원');
-  assert.match(f.summary().innerHTML,/99.99%/);
+  assert.equal(f.card('paceGap').dataset.state,'short');
+  assert.equal(f.card('paceRate').dataset.pace,'below');
+  assert.equal(f.summary().innerHTML.match(/<strong>100\.0%<\/strong>/g)?.length,2);
 });
 console.log(`KPI display regressions passed (${passed} scenarios).`);
