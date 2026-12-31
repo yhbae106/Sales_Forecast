@@ -361,7 +361,8 @@ await test('as-of attainment sets the open forecast on both sides of each monthl
         const label=window.SFSalesPace.formatRate(r.paceRate);
         if(current!==goal){
           assert.notEqual(label,'100.0%');
-          assert.notEqual(window.SFSalesPace.formatAmount(r.forecast,mbo),window.SFSalesPace.formatAmount(mbo,mbo));
+          assert.notEqual(r.forecast,mbo);
+          assert.equal(window.SFSalesPace.formatAmount(r.forecast),window.SFSalesPace.decimal(r.forecast/1e8,1));
         }
       }
     }
@@ -371,7 +372,7 @@ await test('December 7 snapshot stays above 300 at 105.2% using the unrounded ra
   const {window}=forecastRuntime(),mbo=300e8,current=8953980127;
   const r=window.__sfBoundaryAdjust({current,mbo,rawProgress:8507539347.206616/mbo,recentAvg:280e8,elapsedBiz:5,totalBiz:22});
   assert.equal(window.SFSalesPace.formatRate(r.paceRate),'105.2%');
-  assert.equal(window.SFSalesPace.formatAmount(r.forecast,mbo),'315.7');
+  assert.equal(window.SFSalesPace.formatAmount(r.forecast),'315.7');
   assert.ok(Math.abs(r.forecast-31574276985.06)<.01);
 });
 await test('closed months use booked sales and compare attainment with the full MBO',()=>{

@@ -149,10 +149,12 @@
     const tone = a.mbo > 0 ? (gap >= 0 ? 'positive' : 'negative') : 'neutral';
     const model = window.__SF_FORECAST_V81;
     const status = final ? '마감 확정' : '잔여 '+remaining+'영업일';
-    const comparison = a.mbo>0 ? (gap===0?'목표 일치':money(Math.abs(gap),2)+(gap>=0?' 초과':' 부족')) : '월 목표 미입력';
+    const difference = Math.abs(gap) < .005e8
+      ? window.SFSalesPace.decimal(Math.abs(gap),0)+'원' : money(Math.abs(gap),2);
+    const comparison = a.mbo>0 ? (gap===0?'목표 일치':difference+(gap>=0?' 초과':' 부족')) : '월 목표 미입력';
     const detail = !final && a.mbo > 0 && remaining && gap < 0
       ? '예상 일평균보다 <strong>'+money(-gap/remaining,2)+'</strong> 더 필요합니다.'
-      : final ? '마감 실적 '+money(a.current,2) : a.mbo > 0 ? '현재 추세로는 목표를 달성할 전망입니다.' : '월 MBO 입력 후 필요한 매출을 계산합니다.';
+      : final ? '마감 실적 '+money(a.current) : a.mbo > 0 ? '현재 추세로는 목표를 달성할 전망입니다.' : '월 MBO 입력 후 필요한 매출을 계산합니다.';
     const row = (label,value) => '<div><dt>'+label+'</dt><dd>'+value+'</dd></div>';
     const controls = '<div class="sf-plot-switch" role="group" aria-label="추세 그래프">' +
       '<button type="button" data-plot="daily" aria-controls="sfDaily">일별 누계</button>'+
