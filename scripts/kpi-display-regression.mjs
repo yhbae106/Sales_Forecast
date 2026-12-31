@@ -159,10 +159,25 @@ test('closing amounts use exactly one decimal without rounding the underlying MB
     assert.equal(f.card(key).querySelector('.value').title,'32,900,008,626원');
   }
   assert.equal(f.card('forecast').querySelector('.label').textContent,'마감 실적');
-  assert.equal(f.card('forecast').querySelector('.sub').textContent,'목표 대비 0.05억 미만 초과');
+  assert.equal(f.card('forecast').querySelector('.sub').textContent,'목표 대비 8,626원 초과');
   assert.equal(pace.formatRate(amount/mbo),'100.0%');
   assert.equal(f.card('current').querySelector('.sub').textContent,'월 목표의 100.0%');
   assert.equal(f.summary().innerHTML.match(/<strong>100\.0%<\/strong>/g)?.length,2);
+});
+test('closed card shows small actual differences in won without giving open projections false precision',()=>{
+  const f=fixture(),mbo=300e8;
+  const compare=(delta,finalized=true)=>{
+    f.window.__SF_FORECAST_V81={month:'2026-10',boundary:{finalized},mbo,goal:mbo,effectiveCurrent:mbo+delta,forecast:mbo+delta};
+    f.mutate();f.flush();
+    return f.card('forecast').querySelector('.sub').textContent;
+  };
+  assert.equal(compare(8626,false),'목표 대비 0.05억 미만 초과');
+  assert.equal(compare(1),'목표 대비 1원 초과');
+  assert.equal(compare(-8626),'목표 대비 8,626원 부족');
+  assert.equal(compare(0),'월 목표 일치');
+  assert.equal(compare(4999999),'목표 대비 4,999,999원 초과');
+  assert.equal(compare(5000000),'목표 대비 0.1억 초과');
+  assert.equal(compare(-2e8),'목표 대비 2.0억 부족');
 });
 test('attainment labels always show one decimal, including near and above target',()=>{
   const {formatRate}=fixture().window.SFSalesPace;

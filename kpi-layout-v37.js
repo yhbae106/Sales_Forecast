@@ -135,10 +135,15 @@ function apply(){
     const node=m[key]?.querySelector('.value');
     if(node&&Number.isFinite(amount)&&(key!=='mboGap'||mbo>0)){const label=window.SFSalesPace.decimal(Math.round(amount),0)+'원';if(node.title!==label)node.title=label}
    }
-   const delta=(model.forecast-model.mbo)/1e8;
-   const deltaLabel=Math.abs(delta)<.05&&delta!==0?'0.05억 미만':Math.abs(delta).toFixed(1)+'억';
+   // A finalized close has an actual won difference, even if both cards round to the same amount.
+   const final=model.boundary?.finalized;
+   const gapWon=model.forecast-model.mbo;
+   const delta=final?Math.round(gapWon):gapWon;
+   const size=Math.abs(delta);
+   const deltaLabel=size>=.05e8?(size/1e8).toFixed(1)+'억'
+     :final?window.SFSalesPace.decimal(size,0)+'원':'0.05억 미만';
    if(mbo>0)changed=text(sub(m.forecast),delta===0?'월 목표 일치':'목표 대비 '+deltaLabel+(delta>0?' 초과':' 부족'))||changed;
-   if(model.boundary?.finalized&&!window.__SF_UI_TEXT?.['kpi.forecast'])changed=text(m.forecast.querySelector('.label'),'마감 실적')||changed;
+   if(final&&!window.__SF_UI_TEXT?.['kpi.forecast'])changed=text(m.forecast.querySelector('.label'),'마감 실적')||changed;
   }
   changed=gapCard(m.mboGap,mboGap,mboSub)||changed;changed=updatePaceCard(m,paceGap,paceSub)||changed;
   const pace = m.paceRate;
