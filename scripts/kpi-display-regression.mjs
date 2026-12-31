@@ -144,6 +144,24 @@ test('unknown targets remain pending instead of claiming that the goal is met',(
   assert.equal(f.value('paceTarget'),'—');assert.equal(f.card('paceGap').dataset.state,'pending');
   assert.doesNotMatch(f.card('mboGap').querySelector('.sub').textContent,/이상 달성/);assert.doesNotMatch(f.card('paceGap').querySelector('.sub').textContent,/이상 확보/);
 });
+test('closing amounts use exactly one decimal without rounding the underlying MBO comparison',()=>{
+  const f=fixture(),pace=f.window.SFSalesPace;
+  const mbo=329e8;
+  for(const [won,expected] of [[mbo-1,'329.0'],[mbo,'329.0'],[mbo+8626,'329.0'],[329.05e8,'329.1'],[329.96e8,'330.0'],[0,'0.0'],[1234e8,'1,234.0']]){
+    assert.equal(pace.formatAmount(won,mbo),expected);
+  }
+  const amount=mbo+8626;
+  f.fresh(['329.0억',pace.formatAmount(amount)+'억','100.0%',pace.formatAmount(amount)+'억','—','329.0억','100.0%','0.0억']);
+  f.window.__SF_FORECAST_V81={month:'2026-10',boundary:{finalized:true},mbo,goal:mbo,effectiveCurrent:amount,forecast:amount};
+  f.mutate();f.flush();
+  for(const key of ['current','forecast']){
+    assert.equal(f.value(key),'329.0억');
+    assert.equal(f.card(key).querySelector('.value').title,'32,900,008,626원');
+  }
+  assert.equal(f.card('forecast').querySelector('.label').textContent,'마감 실적');
+  assert.equal(f.card('forecast').querySelector('.sub').textContent,'목표 대비 0.05억 미만 초과');
+  assert.notEqual(pace.formatRate(amount/mbo),'100.0%');
+});
 test('unrounded values retain a positive gap even if displayed amounts coincide',()=>{
   const f=fixture({values:['300.0억','300.0억','99.99%','300.0억','99.99%','300.0억','99.99%','0.0억']});
   f.window.__SF_FORECAST_V81={month:'2026-10',mbo:300e8,goal:300e8,effectiveCurrent:299.98e8,forecast:299.98e8};

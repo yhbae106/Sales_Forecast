@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  // Use more precision only when rounding would hide which side of the target a value is on.
+  // Rates retain enough precision to distinguish each side of 100%.
   function displayDigits(value, target = 100, limit = 10) {
     let digits = 1;
     while (digits < limit && value !== target && value.toFixed(digits) === target.toFixed(digits)) digits++;
@@ -23,14 +23,10 @@
     return amountFormats.get(digits).format(value <= 0 && value > -.5 * 10 ** -digits ? 0 : value);
   }
 
-  function formatAmount(amount, mbo) {
-    const value = amount / 1e8, target = mbo / 1e8;
-    const digits = mbo > 0 ? displayDigits(value, target, 8) : 1;
-    const format = decimal;
-    if (mbo > 0 && amount !== mbo && value.toFixed(digits) === target.toFixed(digits)) {
-      return (amount < mbo ? '< ' : '> ') + format(target, 1);
-    }
-    return format(value, digits);
+  // Summary amounts always use tenths of 억. Compare raw won in the KPI
+  // model so a small surplus or shortfall still has the correct direction.
+  function formatAmount(amount) {
+    return decimal(amount / 1e8, 1);
   }
 
   function cell(rate, view, title = '') {

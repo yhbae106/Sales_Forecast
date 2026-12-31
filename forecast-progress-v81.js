@@ -150,7 +150,7 @@ function patch(){
   setCard(cm['기준일 달성률'],P(paceRate),'실제 누계 ÷ 기준일 목표',cur>=goal?'good':'bad');
   setCard(cm['기준일 부족액'],W(Math.max(0,goal-cur))+'억',cur<goal?'추가 필요':'기준 이상',cur>=goal?'good':'bad');
  }
- setCard(cm['예상 마감'],window.SFSalesPace.formatAmount(forecast,M)+'억',forecastSub,M>0&&forecast>=M?'good':'warn');
+ setCard(cm['예상 마감'],window.SFSalesPace.formatAmount(forecast)+'억',forecastSub,M>0&&forecast>=M?'good':'warn');
  window.__SF_PROGRESS_DETAIL={month:m,date:d,hist:samples.map(s=>s.month),
   vals:samples.map(s=>s.progress),samples,p:model.progress};
  window.__SF_FORECAST_V81={...model,salesLast,closedVendors};
