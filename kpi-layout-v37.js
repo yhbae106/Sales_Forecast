@@ -142,7 +142,7 @@ function apply(){
   }
   changed=gapCard(m.mboGap,mboGap,mboSub)||changed;changed=updatePaceCard(m,paceGap,paceSub)||changed;
   const pace = m.paceRate;
-  // Keep the engine's full-precision percentage and its original threshold classification.
+  // Use the engine's classification even when a shortfall rounds to 100.0%.
   const rate = pace?.querySelector('.value');
   const comparable = mbo > 0 && target > 0 && num(rate?.textContent) != null;
   if (pace && rate) {

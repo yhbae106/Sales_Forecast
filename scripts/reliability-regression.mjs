@@ -359,8 +359,9 @@ await test('as-of attainment sets the open forecast on both sides of each monthl
         assert.equal(Math.sign(r.forecast-mbo),Math.sign(current-goal));
         assert.ok(r.forecast>=current);
         const label=window.SFSalesPace.formatRate(r.paceRate);
+        assert.match(label,/^\d+\.\d%$/);
+        if(Math.abs(current-goal)<=1) assert.equal(label,'100.0%');
         if(current!==goal){
-          assert.notEqual(label,'100.0%');
           assert.notEqual(r.forecast,mbo);
           assert.equal(window.SFSalesPace.formatAmount(r.forecast),window.SFSalesPace.decimal(r.forecast/1e8,1));
         }

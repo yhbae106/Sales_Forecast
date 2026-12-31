@@ -248,15 +248,23 @@ window.__sfBundledScripts = {
 (() => {
   'use strict';
 
-  // Rates retain enough precision to distinguish each side of 100%.
+  // Round only the label. The forecast and target status use the raw ratio.
+  const percent = new Intl.NumberFormat('ko-KR', {
+    style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false
+  });
+  function formatRate(rate) {
+    if (!Number.isFinite(rate)) return '-';
+    return percent.format(rate <= 0 && rate > -.0005 ? 0 : rate);
+  }
+
+  // Historical comparison columns and their Excel exports distinguish each side of 100%.
   function displayDigits(value, target = 100, limit = 10) {
     let digits = 1;
     while (digits < limit && value !== target && value.toFixed(digits) === target.toFixed(digits)) digits++;
     return digits;
   }
 
-  function formatRate(rate) {
-    if (!Number.isFinite(rate)) return '-';
+  function formatComparisonRate(rate) {
     const points = rate * 100, label = points.toFixed(displayDigits(points));
     if (rate !== 1 && Number(label) === 100) return rate < 1 ? '100% 미만' : '100% 초과';
     return label + '%';
@@ -283,7 +291,7 @@ window.__sfBundledScripts = {
     let label = '—';
     if (available) {
       tone = vendor ? (rate >= 1 ? 'v39-rate-good' : 'v39-rate-bad') : (rate >= 1 ? 'v61-pos' : 'v61-neg');
-      label = formatRate(rate);
+      label = formatComparisonRate(rate);
       if (view !== 'sku') label = '(' + label + ')';
     }
     if (vendor || view === 'group') {
@@ -1219,7 +1227,7 @@ function apply(){
   }
   changed=gapCard(m.mboGap,mboGap,mboSub)||changed;changed=updatePaceCard(m,paceGap,paceSub)||changed;
   const pace = m.paceRate;
-  // Keep the engine's full-precision percentage and its original threshold classification.
+  // Use the engine's classification even when a shortfall rounds to 100.0%.
   const rate = pace?.querySelector('.value');
   const comparable = mbo > 0 && target > 0 && num(rate?.textContent) != null;
   if (pace && rate) {
